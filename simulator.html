@@ -1,0 +1,788 @@
+<!DOCTYPE html>
+<!--
+  Copyright 2026 Google LLC
+
+  Licensed under the Apache License, Version 2.0 (the "License");
+  you may not use this file except in compliance with the License.
+  You may obtain a copy of the License at
+
+      https://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software
+  distributed under the License is distributed on an "AS IS" BASIS,
+  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  See the License for the specific language governing permissions and
+  limitations under the License.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Real-Firmware Badge Simulator | Project Fugu E-Ink Badge</title>
+  <meta name="description" content="Zero-CDN offline interactive simulator running the real Project Fugu Espruino ePaper Badge firmware with 8-LED C-arc visualization, Espruino Vector stroke font, BTN1 press-and-hold, KX022 shake, and live perceptual e-ink rendering.">
+  <link rel="stylesheet" href="./styles.css">
+  <style>
+    html {
+      min-height: 100dvh;
+    }
+
+    body {
+      min-height: 100dvh;
+    }
+
+    .sim-shell {
+      width: 100%;
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 16px 14px 44px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .sim-brand-heading {
+      margin: 0;
+      font-size: clamp(1.15rem, 0.95rem + 1vw, 1.55rem);
+      font-weight: 900;
+      line-height: 1.15;
+    }
+
+    .sim-header-nav {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .sim-main {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      min-width: 0;
+    }
+
+    .sim-stage-card {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .sim-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px 14px;
+    }
+
+    .sim-toolbar-group {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .sim-toolbar-label {
+      font-size: 0.85rem;
+      font-weight: 800;
+      color: var(--ocean-deep);
+      margin-right: 2px;
+    }
+
+    .sim-bezel-stage {
+      container-type: inline-size;
+      width: 100%;
+      display: flex;
+      justify-content: center;
+      padding: 8px 0 4px;
+    }
+
+    .sim-hardware-unit {
+      position: relative;
+      width: 100%;
+      max-width: 920px;
+      display: flex;
+      flex-direction: column;
+      gap: 0;
+    }
+
+    .sim-top-edge {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-end;
+      justify-content: center;
+      gap: 10px 14px;
+      padding: 0 36px 0 0;
+      margin-bottom: -2.5px;
+      position: relative;
+      z-index: 4;
+    }
+
+    .sim-chassis-row {
+      position: relative;
+      padding-right: 36px;
+    }
+
+    .sim-badge-hardware {
+      position: relative;
+      width: 100%;
+      background: linear-gradient(160deg, #242d3a 0%, #19212b 60%, #11161e 100%);
+      border: 3px solid var(--pure-black);
+      border-radius: 28px;
+      padding: 36px 28px 36px 36px;
+      box-shadow:
+        0 18px 36px rgba(0, 38, 46, 0.34),
+        0 4px 0 var(--pure-black),
+        inset 0 2px 0 rgba(255, 255, 255, 0.14),
+        inset 0 -3px 0 rgba(0, 0, 0, 0.38);
+      transition: transform 0.08s ease;
+    }
+
+    .sim-badge-hardware::before {
+      content: "";
+      position: absolute;
+      inset: 5px;
+      border-radius: 23px;
+      border: 1.5px solid rgba(255, 204, 51, 0.28);
+      pointer-events: none;
+    }
+
+    @keyframes sim-shake {
+      0%, 100% { transform: translate(0, 0) rotate(0deg); }
+      15% { transform: translate(-7px, -3px) rotate(-1.4deg); }
+      30% { transform: translate(8px, 2px) rotate(1.5deg); }
+      45% { transform: translate(-6px, 3px) rotate(-1.1deg); }
+      60% { transform: translate(6px, -2px) rotate(1.1deg); }
+      75% { transform: translate(-3px, 1px) rotate(-0.5deg); }
+    }
+
+    .sim-badge-hardware.is-shaking {
+      animation: sim-shake 0.42s ease-in-out;
+    }
+
+    .sim-led-arc {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      z-index: 3;
+    }
+
+    .sim-led {
+      --led-r: 0;
+      --led-g: 0;
+      --led-b: 0;
+      --led-a: 0;
+      position: absolute;
+      width: 16px;
+      height: 16px;
+      margin: 0;
+      border-radius: 50%;
+      border: 2px solid #394656;
+      background: radial-gradient(circle at 35% 35%, #5c6670 0%, #242b33 70%, #14181e 100%);
+      box-shadow: inset 0 1px 2px rgba(255, 255, 255, 0.35);
+      transition: transform 0.08s linear;
+    }
+
+    .sim-led-num {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      transform: translate(-50%, -50%);
+      font-size: 9px;
+      font-weight: 800;
+      color: rgba(255, 255, 255, 0.65);
+      line-height: 1;
+      user-select: none;
+    }
+
+    /* 8 perimeter C-arc LEDs (ARC_IDX = [1..8]) wrapping the left short edge */
+    #sim-led-0 { left: 44%; bottom: 10px; margin-left: -8px; }
+    #sim-led-1 { left: 30%; bottom: 10px; margin-left: -8px; }
+    #sim-led-2 { left: 16%; bottom: 10px; margin-left: -8px; }
+    #sim-led-3 { left: 10px; top: 66%; margin-top: -8px; }
+    #sim-led-4 { left: 10px; top: 34%; margin-top: -8px; }
+    #sim-led-5 { left: 16%; top: 10px; margin-left: -8px; }
+    #sim-led-6 { left: 30%; top: 10px; margin-left: -8px; }
+    #sim-led-7 { left: 44%; top: 10px; margin-left: -8px; }
+
+    .sim-screen-frame {
+      position: relative;
+      z-index: 2;
+      background: #10161e;
+      border: 2px solid #090d12;
+      border-radius: 10px;
+      padding: 4px;
+      box-shadow: inset 0 3px 8px rgba(0, 0, 0, 0.55);
+    }
+
+    .sim-epaper-canvas {
+      width: 100%;
+      height: auto;
+      aspect-ratio: 800 / 480;
+      display: block;
+      background: #f0eee6;
+      border-radius: 5px;
+      image-rendering: pixelated;
+    }
+
+    .sim-refresh-badge {
+      position: absolute;
+      top: 14px;
+      right: 14px;
+      padding: 4px 10px;
+      border-radius: var(--radius-pill);
+      border: 2px solid var(--pure-black);
+      background: rgba(255, 204, 51, 0.94);
+      color: var(--pure-black);
+      font-size: 0.78rem;
+      font-weight: 900;
+      letter-spacing: 0.02em;
+      pointer-events: none;
+    }
+
+    .sim-bezel-footer {
+      position: relative;
+      z-index: 2;
+      margin-top: 10px;
+      padding: 0 36px 0 12px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 6px 14px;
+      text-align: center;
+    }
+
+    .sim-silkscreen {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 4px 12px;
+      color: #334155;
+      font-size: 0.76rem;
+      font-weight: 800;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+    }
+
+    .sim-silkscreen-sub {
+      font-size: 0.72rem;
+      font-weight: 700;
+      color: #475569;
+      letter-spacing: 0.03em;
+      text-transform: none;
+    }
+
+    .sim-btn1-wrap {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      justify-content: center;
+      padding-bottom: 6px;
+    }
+
+    .sim-hw-btn1 {
+      position: relative;
+      overflow: hidden;
+      min-inline-size: 146px;
+      min-block-size: 42px;
+      padding: 6px 16px;
+      border-radius: 14px 14px 6px 6px;
+      border: 2.5px solid var(--pure-black);
+      background: linear-gradient(180deg, #ffffff 0%, #e5e7eb 100%);
+      color: var(--pure-black);
+      font-family: inherit;
+      font-size: 0.86rem;
+      font-weight: 900;
+      cursor: pointer;
+      user-select: none;
+      touch-action: manipulation;
+      box-shadow: 0 3px 0 var(--pure-black), inset 0 2px 0 rgba(255, 255, 255, 0.9);
+      transition: transform 0.06s ease, box-shadow 0.06s ease;
+    }
+
+    .sim-hw-btn1.is-pressed,
+    .sim-hw-btn1:active {
+      transform: translateY(2px);
+      box-shadow: 0 1px 0 var(--pure-black);
+    }
+
+    .sim-hw-btn1.is-long-armed {
+      border-color: var(--coral-dark);
+    }
+
+    .sim-btn1-hold-fill {
+      position: absolute;
+      left: 0;
+      top: 0;
+      bottom: 0;
+      width: 0%;
+      background: linear-gradient(90deg, rgba(255, 204, 51, 0.55) 0%, rgba(219, 55, 39, 0.65) 100%);
+      pointer-events: none;
+      z-index: 0;
+    }
+
+    .sim-btn1-text {
+      position: relative;
+      z-index: 1;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .sim-btn1-dot {
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      border: 2px solid var(--pure-black);
+      background: var(--gold);
+      display: inline-block;
+    }
+
+    .sim-hold-readout {
+      font-size: 0.78rem;
+      font-weight: 800;
+      color: var(--ocean-deep);
+      min-width: 144px;
+    }
+
+    .sim-usb-port {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 7px 12px 6px;
+      border-radius: 10px 10px 0 0;
+      border: 2.5px solid var(--pure-black);
+      border-bottom: none;
+      background: linear-gradient(180deg, #e2e8f0 0%, #94a3b8 100%);
+      color: var(--pure-black);
+      font-size: 0.72rem;
+      font-weight: 900;
+      letter-spacing: 0.05em;
+      user-select: none;
+      box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.75);
+    }
+
+    .sim-usb-slot {
+      display: inline-block;
+      width: 24px;
+      height: 9px;
+      border-radius: 999px;
+      background: #0f172a;
+      border: 1.5px solid #475569;
+      box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.85);
+    }
+
+    .sim-usb-label {
+      line-height: 1;
+    }
+
+    .sim-hw-btn2 {
+      position: absolute;
+      right: 0;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 38px;
+      min-block-size: 164px;
+      padding: 10px 3px;
+      border-radius: 0 14px 14px 0;
+      border: 2.5px solid var(--pure-black);
+      border-left: none;
+      background: linear-gradient(90deg, #cbd5e1 0%, #f8fafc 45%, #94a3b8 100%);
+      color: var(--pure-black);
+      font-family: inherit;
+      font-size: 0.68rem;
+      font-weight: 900;
+      writing-mode: vertical-rl;
+      text-orientation: mixed;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      cursor: pointer;
+      touch-action: manipulation;
+      box-shadow: 3px 3px 0 var(--pure-black);
+      transition: transform 0.06s ease, box-shadow 0.06s ease;
+    }
+
+    .sim-hw-btn2.is-pressed,
+    .sim-hw-btn2:active {
+      transform: translate(-2px, -50%);
+      box-shadow: 1px 2px 0 var(--pure-black);
+    }
+
+    .sim-hw-btn2-sub {
+      font-size: 0.6rem;
+      font-weight: 800;
+      color: var(--ocean-deep);
+    }
+
+    .sim-panels-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 16px;
+    }
+
+    .sim-panel-card {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .sim-panel-card h2 {
+      margin: 0;
+      font-size: clamp(1.1rem, 0.95rem + 0.6vw, 1.35rem);
+      font-weight: 900;
+    }
+
+    .sim-controls-grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .sim-tel-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
+      gap: 10px;
+      margin: 0;
+    }
+
+    .sim-tel-item {
+      padding: 10px 12px;
+      border-radius: 12px;
+      border: 2px solid var(--pure-black);
+      background: var(--surface-tint);
+      min-width: 0;
+    }
+
+    .sim-tel-item dt {
+      font-size: 0.74rem;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--ocean-deep);
+      margin: 0 0 3px;
+    }
+
+    .sim-tel-item dd {
+      margin: 0;
+      font-size: 0.9rem;
+      font-weight: 800;
+      color: var(--ink-black);
+      overflow-wrap: anywhere;
+    }
+
+    .sim-uart-log {
+      margin: 0;
+      padding: 12px;
+      min-height: 140px;
+      max-height: 240px;
+      overflow: auto;
+      border-radius: 12px;
+      border: 2.5px solid var(--pure-black);
+      background: #0f172a;
+      color: #e2e8f0;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.8rem;
+      line-height: 1.45;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    @container (max-width: 640px) {
+      .sim-top-edge {
+        padding: 0;
+        justify-content: center;
+        gap: 8px 10px;
+      }
+
+      .sim-chassis-row {
+        padding-right: 0;
+        padding-bottom: 42px;
+      }
+
+      .sim-badge-hardware {
+        padding: 33px 20px 33px 33px;
+        border-radius: 22px;
+      }
+
+      .sim-led {
+        width: 13px;
+        height: 13px;
+        margin: 0;
+      }
+
+      #sim-led-0,
+      #sim-led-1,
+      #sim-led-2 {
+        bottom: 10px;
+        margin-left: -6.5px;
+      }
+
+      #sim-led-3,
+      #sim-led-4 {
+        left: 10px;
+        margin-top: -6.5px;
+      }
+
+      #sim-led-5,
+      #sim-led-6,
+      #sim-led-7 {
+        top: 10px;
+        margin-left: -6.5px;
+      }
+
+      .sim-bezel-footer {
+        padding: 0;
+      }
+
+      .sim-hw-btn2 {
+        right: 18px;
+        top: auto;
+        bottom: 0;
+        transform: none;
+        width: auto;
+        min-inline-size: 168px;
+        min-block-size: 40px;
+        padding: 6px 14px;
+        writing-mode: horizontal-tb;
+        border-left: 2.5px solid var(--pure-black);
+        border-top: none;
+        border-radius: 0 0 12px 12px;
+        box-shadow: 0 3px 0 var(--pure-black);
+      }
+
+      .sim-hw-btn2.is-pressed,
+      .sim-hw-btn2:active {
+        transform: translateY(2px);
+        box-shadow: 0 1px 0 var(--pure-black);
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .sim-badge-hardware.is-shaking {
+        animation: none;
+      }
+      .sim-led,
+      .sim-hw-btn1,
+      .sim-hw-btn2 {
+        transition: none;
+      }
+    }
+  </style>
+</head>
+<body>
+  <a href="#main-heading" class="skip-link">Skip to simulator</a>
+  <div id="sim-announcer" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+
+  <div class="sim-shell">
+    <header class="top-header">
+      <div class="brand-row">
+        <div class="brand-title-wrap">
+          <div class="brand-avatar" aria-hidden="true">
+            <svg viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <circle cx="32" cy="34" r="20" fill="#ffcc33" stroke="#000000" stroke-width="3"/>
+              <path d="M50 34 L60 25 L59 43 Z" fill="#db3727" stroke="#000000" stroke-width="2.5" stroke-linejoin="round"/>
+              <circle cx="24" cy="29" r="5" fill="#ffffff" stroke="#000000" stroke-width="2"/>
+              <circle cx="23" cy="29" r="2.2" fill="#000000"/>
+              <path d="M18 40 Q24 45 31 40" stroke="#000000" stroke-width="2.5" stroke-linecap="round"/>
+            </svg>
+          </div>
+          <div>
+            <p class="eyebrow">googlechromelabs.github.io/fugu-badge</p>
+            <h1 id="main-heading" class="sim-brand-heading" tabindex="-1">Real-Firmware Badge Simulator</h1>
+          </div>
+        </div>
+
+        <nav class="sim-header-nav" aria-label="Simulator navigation">
+          <a href="./index.html" class="btn btn-secondary">Back to Companion Web App</a>
+          <button type="button" id="btn-ctl-reboot" class="btn btn-ghost">Cold Reboot</button>
+        </nav>
+      </div>
+
+      <div class="telemetry-strip" role="region" aria-label="Simulator runtime summary">
+        <span class="pill pill-status" id="sim-boot-status" data-connected="false">Booting firmware...</span>
+        <span class="pill" id="sim-screen-pill">Screen: --</span>
+        <span class="pill" id="sim-led-pill">LEDs: OFF</span>
+        <span class="pill pill-gold" id="sim-render-pill">Renders: 0</span>
+      </div>
+    </header>
+
+    <main id="main-content" class="sim-main">
+      <section class="card sim-stage-card">
+        <div class="sim-toolbar">
+          <div class="sim-toolbar-group" role="group" aria-label="Display color rendering mode">
+            <span class="sim-toolbar-label">Display:</span>
+            <button type="button" id="btn-mode-eink" class="btn btn-chip" aria-pressed="true">Simulated E-Ink</button>
+            <button type="button" id="btn-mode-rgb" class="btn btn-chip" aria-pressed="false">Raw 4-Color RGB</button>
+          </div>
+
+          <div class="sim-toolbar-group" role="group" aria-label="Sample guestbook count">
+            <span class="sim-toolbar-label">Sample Guests:</span>
+            <button type="button" class="btn btn-chip" data-guests="0" aria-pressed="false">0 Guests</button>
+            <button type="button" class="btn btn-chip" data-guests="1" aria-pressed="false">1 Guest</button>
+            <button type="button" class="btn btn-chip" data-guests="3" aria-pressed="true">3 Guests</button>
+          </div>
+        </div>
+
+        <div class="sim-bezel-stage">
+          <div class="sim-hardware-unit">
+            <div class="sim-top-edge">
+              <div class="sim-btn1-wrap">
+                <button
+                  type="button"
+                  id="btn-hw-btn1"
+                  class="sim-hw-btn1"
+                  aria-describedby="btn1-hold-label"
+                >
+                  <span id="btn1-hold-fill" class="sim-btn1-hold-fill" aria-hidden="true"></span>
+                  <span class="sim-btn1-text">
+                    <span class="sim-btn1-dot" aria-hidden="true"></span>
+                    <span>BTN1 (Top)</span>
+                  </span>
+                </button>
+                <span id="btn1-hold-label" class="sim-hold-readout">Tap: Flip * Hold 1s: Board</span>
+              </div>
+
+              <div id="sim-usb-port" class="sim-usb-port" aria-label="USB-C port">
+                <span class="sim-usb-slot" aria-hidden="true"></span>
+                <span class="sim-usb-label">USB-C</span>
+              </div>
+            </div>
+
+            <div class="sim-chassis-row">
+              <div id="sim-badge-hardware" class="sim-badge-hardware">
+                <div class="sim-led-arc" aria-hidden="true">
+                  <span class="sim-led" id="sim-led-0"><span class="sim-led-num">0</span></span>
+                  <span class="sim-led" id="sim-led-1"><span class="sim-led-num">1</span></span>
+                  <span class="sim-led" id="sim-led-2"><span class="sim-led-num">2</span></span>
+                  <span class="sim-led" id="sim-led-3"><span class="sim-led-num">3</span></span>
+                  <span class="sim-led" id="sim-led-4"><span class="sim-led-num">4</span></span>
+                  <span class="sim-led" id="sim-led-5"><span class="sim-led-num">5</span></span>
+                  <span class="sim-led" id="sim-led-6"><span class="sim-led-num">6</span></span>
+                  <span class="sim-led" id="sim-led-7"><span class="sim-led-num">7</span></span>
+                </div>
+
+                <div class="sim-screen-frame">
+                  <canvas
+                    id="sim-epaper"
+                    class="sim-epaper-canvas"
+                    width="800"
+                    height="480"
+                    role="img"
+                    aria-label="Simulated 800 by 480 four-color Espruino e-paper badge screen"
+                  ></canvas>
+                  <span id="sim-refresh-badge" class="sim-refresh-badge" hidden>Refreshing ePaper...</span>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                id="btn-hw-btn2"
+                class="sim-hw-btn2"
+                aria-label="BTN2 / Rear Wake BLE &amp; QR"
+              >
+                <span>BTN2</span>
+                <span class="sim-hw-btn2-sub">Rear Wake BLE &amp; QR</span>
+              </button>
+            </div>
+
+            <div class="sim-bezel-footer">
+              <div class="sim-silkscreen">
+                <span>ESPRUINO EPAPER BADGE * 800x480</span>
+                <span class="sim-silkscreen-sub">ESP32-C3 (2v29) * 8-LED C-Arc (Left Edge) * KX022 Accel</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <p id="sim-status-banner" class="status-msg" role="status">Initializing real badge firmware and 11-entry sprite pack...</p>
+      </section>
+
+      <div class="sim-panels-grid">
+        <section class="card sim-panel-card">
+          <h2>Hardware Controls</h2>
+          <div class="sim-controls-grid" role="group" aria-label="Hardware button and sensor triggers">
+            <button type="button" id="btn-ctl-btn1-short" class="btn btn-secondary">Tap BTN1 (Short)</button>
+            <button type="button" id="btn-ctl-btn1-hold" class="btn btn-accent">Hold BTN1 (1.2s) -&gt; Leaderboard</button>
+            <button type="button" id="btn-ctl-btn2" class="btn btn-secondary">BTN2 (Wake + QR)</button>
+            <button type="button" id="btn-ctl-shake" class="btn btn-primary">Shake Badge (&gt;1.5g)</button>
+            <button type="button" id="btn-ctl-upload" class="btn btn-secondary">Upload Throb Demo</button>
+            <button type="button" id="btn-ctl-15m" class="btn btn-ghost">Sim 15m Step</button>
+            <button type="button" id="btn-ctl-2h" class="btn btn-ghost">Sim 2h -&gt; Sleep</button>
+          </div>
+          <progress id="sim-upload-progress" class="upload-progress" max="100" value="0" hidden></progress>
+          <p class="small-note">
+            Press and hold the top <strong>BTN1</strong> edge button for 1.0s to trigger the real firmware long-press timer (Gold/Coral LED burst + Game Leaderboard). Palette tuning saved in <code>index.html</code> (Setup Badge -&gt; E-Ink Screen Preview Tuning, <code>fugu_eink_preview_tuning_v1</code>) syncs live across tabs.
+          </p>
+        </section>
+
+        <section class="card sim-panel-card">
+          <h2>Quick Screen Triggers</h2>
+          <div class="sim-controls-grid" role="group" aria-label="Direct firmware screen triggers">
+            <button type="button" class="btn btn-chip" data-sim-screen="idle" data-sim-stage="0">Idle Stage 0 (QR)</button>
+            <button type="button" class="btn btn-chip" data-sim-screen="idle" data-sim-stage="1">Idle Stage 1 (Capabilities)</button>
+            <button type="button" class="btn btn-chip" data-sim-screen="idle" data-sim-stage="2">Idle Stage 2 (Leaderboard Card)</button>
+            <button type="button" class="btn btn-chip" data-sim-screen="pair">2-Up Guestbook</button>
+            <button type="button" class="btn btn-chip" data-sim-screen="leaderboard">Full Leaderboard</button>
+            <button type="button" class="btn btn-chip" data-sim-screen="puff">Shake Puff</button>
+            <button type="button" class="btn btn-chip" data-sim-screen="sleep">Deep Sleep QR</button>
+          </div>
+          <p class="small-note">
+            Clicking <strong>2-Up Guestbook</strong> repeatedly invokes real firmware pair-deck rotation, Fugu placement, horizontal flip, and top/bottom QR variation. Switching sample guest count resets mock flash slots <code>p_0..2.img</code> cleanly.
+          </p>
+        </section>
+      </div>
+
+      <section class="card sim-panel-card">
+        <div class="section-head">
+          <h2>Live Hardware Telemetry &amp; UART Console</h2>
+          <button type="button" id="btn-uart-clear" class="btn btn-ghost btn-chip">Clear UART</button>
+        </div>
+
+        <dl class="sim-tel-grid">
+          <div class="sim-tel-item">
+            <dt>Current Screen</dt>
+            <dd id="tel-screen">--</dd>
+          </div>
+          <div class="sim-tel-item">
+            <dt>Render Count</dt>
+            <dd id="tel-renders">0</dd>
+          </div>
+          <div class="sim-tel-item">
+            <dt>Firmware Mode</dt>
+            <dd id="tel-mode">booting</dd>
+          </div>
+          <div class="sim-tel-item">
+            <dt>Active LED State</dt>
+            <dd id="tel-led">OFF</dd>
+          </div>
+          <div class="sim-tel-item">
+            <dt>Guestbook</dt>
+            <dd id="tel-guests">0 visitors</dd>
+          </div>
+          <div class="sim-tel-item">
+            <dt>Shuffle Decks</dt>
+            <dd id="tel-decks">pair: [] | single: []</dd>
+          </div>
+          <div class="sim-tel-item">
+            <dt>Display Palette</dt>
+            <dd id="tel-palette">Simulated E-Ink</dd>
+          </div>
+        </dl>
+
+        <pre id="sim-uart-log" class="sim-uart-log" aria-label="Simulated badge UART console output" aria-live="off"></pre>
+      </section>
+    </main>
+
+    <footer class="app-footer">
+      <p>Project Fugu Real-Firmware Simulator (800x480 4-Color E-Paper * Espruino Vector Font * 8-LED C-Arc * KX022)</p>
+    </footer>
+  </div>
+
+  <script type="module" src="./js/simulator.js"></script>
+</body>
+</html>

@@ -1,0 +1,568 @@
+<!DOCTYPE html>
+<!--
+  Copyright 2026 Google LLC
+
+  Licensed under the Apache License, Version 2.0 (the "License");
+  you may not use this file except in compliance with the License.
+  You may obtain a copy of the License at
+
+      https://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software
+  distributed under the License is distributed on an "AS IS" BASIS,
+  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  See the License for the specific language governing permissions and
+  limitations under the License.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Project Fugu E-Ink Badge Companion</title>
+  <meta name="description" content="Zero-build Web Bluetooth and Web Serial companion for the 4-color Espruino ePaper Badge featuring Fugu selfie guestbook, Puffer Tac Toe, Don't Puff!, and firmware installer.">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a href="#main-heading" class="skip-link">Skip to main content</a>
+  <div id="sr-announcer" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+
+  <div class="app-shell">
+    <header class="top-header">
+      <div class="brand-row">
+        <div class="brand-title-wrap">
+          <div id="header-fugu-icon" class="brand-avatar" aria-hidden="true"></div>
+          <div>
+            <p class="eyebrow">googlechromelabs.github.io/fugu-badge</p>
+            <p class="brand-name">Project Fugu E-Ink Badge</p>
+          </div>
+        </div>
+
+        <div class="connect-actions" role="group" aria-label="Badge connection">
+          <button type="button" id="btn-connect-ble" class="btn btn-primary" aria-pressed="false">Connect BLE</button>
+          <button type="button" id="btn-connect-serial" class="btn btn-secondary" aria-pressed="false">USB-C Serial</button>
+        </div>
+      </div>
+
+      <div class="telemetry-strip" role="region" aria-label="Badge telemetry">
+        <span class="pill pill-status" id="tel-connection">Disconnected</span>
+        <span class="pill" id="tel-fw" hidden></span>
+      </div>
+
+      <div id="top-session-bar" class="session-banner" data-logged-in="false" role="region" aria-label="Visitor login status">
+        <div class="session-banner-main">
+          <canvas id="top-session-avatar" class="session-avatar" width="352" height="352" aria-hidden="true" hidden></canvas>
+          <span id="top-session-badge" class="session-badge">
+            <span id="top-session-icon" aria-hidden="true">!</span>
+            <span id="top-session-state">Not Logged In</span>
+          </span>
+          <span id="top-session-text" class="session-text">Browsing as New Visitor: Sign the Guestbook or log into your entry so game scores save to your badge profile.</span>
+        </div>
+        <div class="session-banner-actions">
+          <button type="button" id="btn-top-signin" class="btn btn-primary btn-chip">Sign In / Join Guestbook</button>
+          <button type="button" id="btn-top-profile" class="btn btn-secondary btn-chip" hidden>Edit Profile</button>
+          <button type="button" id="btn-top-logout" class="btn btn-ghost btn-chip" hidden>Log Out</button>
+        </div>
+      </div>
+
+      <div id="connect-notice" class="ios-banner" role="alert" hidden></div>
+
+      <div id="ios-ble-banner" class="ios-banner" hidden>
+        <span>On iPhone? Apple &amp; Safari are still taking the scenic route to Web Bluetooth -- Chrome shipped it in 2017, and at this rate even Firefox may beat them to the reef ;) Open in</span>
+        <a href="https://apps.apple.com/us/app/bluefy-web-ble-browser/id1492822055" target="_blank" rel="noopener noreferrer" class="inline-link">Bluefy on iOS</a><span>, or grab an Android or desktop Chrome browser!</span>
+      </div>
+    </header>
+
+    <nav class="primary-nav" aria-label="Primary">
+      <a href="#hub" data-route="hub" class="nav-tab">Hub</a>
+      <a href="#guestbook" data-route="guestbook" class="nav-tab">Guestbook</a>
+      <a href="#tictactoe" data-route="tictactoe" class="nav-tab">Tic Tac Toe</a>
+      <a href="#dont-puff" data-route="dont-puff" class="nav-tab">Don't Puff!</a>
+      <a href="#install" data-route="install" class="nav-tab">Setup Badge</a>
+    </nav>
+
+    <main id="main-content" class="route-stage">
+      <!-- Route views are switched cleanly inside JS with View Transitions -->
+      <section id="view-hub" class="route-view" data-view="hub" hidden>
+        <div class="card hero-card">
+          <div class="hero-copy">
+            <h1 id="main-heading" tabindex="-1">Say hi to Fugu on E-Ink</h1>
+            <p class="lead">
+              Pair directly from your browser over Web Bluetooth or USB-C Web Serial. Snap a 4-color dithered selfie for the badge guestbook, or challenge Fugu to reef games.
+            </p>
+            <div class="hub-wake-guide">
+              <h2 class="hub-wake-heading">Waking &amp; Connecting to the badge:</h2>
+              <ul class="hub-wake-list">
+                <li>Turn on the badge with the switch on the back.</li>
+                <li>
+                  Press the button on the back to wake up Bluetooth (BLE).
+                  <ul>
+                    <li>or plug in over USB-C.</li>
+                  </ul>
+                </li>
+                <li>Then use the Connect button at top of page.</li>
+              </ul>
+            </div>
+            <div class="hero-actions">
+              <a href="#guestbook" class="btn btn-primary btn-lg">Sign Fishbowl Guestbook</a>
+              <a href="#dont-puff" class="btn btn-accent btn-lg">Play Don't Puff!</a>
+            </div>
+          </div>
+          <div id="hub-fugu-stage" class="hero-mascot" aria-hidden="true"></div>
+        </div>
+
+        <div class="grid-cards">
+          <article class="card feature-card">
+            <h2>1. Fishbowl Guestbook</h2>
+            <p>Snap a circular 352x352 4-color Atkinson selfie or pick a 176x176 Reef Sticker framed inside a porthole ring on the badge.</p>
+            <a href="#guestbook" class="btn btn-secondary">Open Guestbook</a>
+          </article>
+
+          <article class="card feature-card">
+            <h2>2. Puffer Tac Toe</h2>
+            <p>Play against Fugu's fork-aware AI with alternating 8-LED C-arc player color flips on every move.</p>
+            <a href="#tictactoe" class="btn btn-secondary">Challenge Fugu</a>
+          </article>
+
+          <article class="card feature-card">
+            <h2>3. Don't Puff!</h2>
+            <p>Open clams on a 5x5 reef to find pearls while watching out for hidden puffer fish. Your logged-in badge score saves to flash.</p>
+            <a href="#dont-puff" class="btn btn-secondary">Dive for Pearls</a>
+          </article>
+
+          <article class="card feature-card">
+            <h2>4. Provision Blank Badge</h2>
+            <p>Badge owner? Flash the standalone firmware and 11-entry FGSP sprite pack onto a factory Espruino ePaper Badge straight from this page.</p>
+            <a href="#install" class="btn btn-secondary">Setup Badge</a>
+          </article>
+        </div>
+
+        <section class="card pose-card">
+          <div class="section-head">
+            <h2>Badge Showcase &amp; Hardware Notes</h2>
+            <span class="meta-chip" id="hub-visitor-tally">0 visitors • 0-0-0 XO • Best 0</span>
+          </div>
+          <div class="pose-buttons" role="group" aria-label="Preview badge screens">
+            <button type="button" class="btn btn-chip" data-screen="idle" data-stage="0">Show Idle Quote</button>
+            <button type="button" class="btn btn-chip" data-screen="idle" data-stage="1">Show Capabilities</button>
+            <button type="button" class="btn btn-chip" data-screen="leaderboard">Show Leaderboard</button>
+            <button type="button" class="btn btn-chip" data-screen="pair">Show 2 Random Guests</button>
+            <button type="button" class="btn btn-chip" data-screen="puff">Shake-to-Puff!</button>
+            <button type="button" class="btn btn-chip" data-screen="sleep">Show Sleep QR</button>
+            <a href="./simulator.html" class="btn btn-ghost btn-chip">Open Offline Simulator</a>
+          </div>
+          <p class="small-note">
+            Press rear <code>BTN2</code> (<code>D2</code>) on the badge for the guaranteed App QR code screen and 20-minute Bluetooth wake as <strong>Espruino Badge</strong>. Short-press front <code>BTN1</code> (<code>D3</code>) to cycle 2-up Guestbook pairs, or hold <code>BTN1</code> for 1s+ to open the Game Leaderboard (distinct Gold/Coral flash). On iPhone or iPad, open this page in <a href="https://apps.apple.com/us/app/bluefy-web-ble-browser/id1492822055" target="_blank" rel="noopener noreferrer" class="inline-link">Bluefy on iOS</a> for Web Bluetooth.
+          </p>
+        </section>
+      </section>
+
+      <section id="view-guestbook" class="route-view" data-view="guestbook" hidden>
+        <div class="card">
+          <div class="section-head">
+            <h1>Fishbowl Guestbook</h1>
+          </div>
+
+          <div id="gb-profile-bar" class="profile-bar" aria-live="polite">
+            <span id="gb-profile-text">Active Guestbook Profile: New visitor</span>
+            <button type="button" id="btn-profile-logout" class="btn btn-ghost btn-chip" hidden>Log Out / New Visitor</button>
+          </div>
+
+          <div class="two-col">
+            <div class="porthole-pane">
+              <div class="mode-toggle-row" role="group" aria-label="Portrait input mode">
+                <button type="button" id="btn-mode-camera" class="btn btn-secondary" aria-pressed="true">Live Camera</button>
+                <button type="button" id="btn-mode-sticker" class="btn btn-secondary" aria-pressed="false">Camera Off (Use Sticker)</button>
+              </div>
+
+              <div id="camera-controls" class="camera-controls">
+                <div class="video-frame crop-surface" id="video-frame">
+                  <video id="gb-video" playsinline autoplay muted></video>
+                  <div id="video-placeholder" class="video-placeholder">
+                    <button type="button" id="btn-overlay-camera" class="btn btn-primary btn-lg">Turn on Camera</button>
+                    <p id="camera-status-text" class="video-placeholder-hint">Or upload a photo below, or switch to a Reef Sticker.</p>
+                  </div>
+                </div>
+                <div id="camera-device-bar" class="camera-device-bar" hidden>
+                  <div class="field camera-select-field">
+                    <label for="gb-camera-select">Camera</label>
+                    <select id="gb-camera-select" name="gb_camera_device"></select>
+                  </div>
+                  <div class="checkbox-row camera-mirror-row">
+                    <input type="checkbox" id="gb-camera-mirror" name="gb_camera_mirror" checked>
+                    <label for="gb-camera-mirror">Mirror live viewfinder (uploads stay un-mirrored)</label>
+                  </div>
+                </div>
+                <div class="btn-row">
+                  <button type="button" id="btn-start-camera" class="btn btn-secondary">Turn on Camera</button>
+                  <button type="button" id="btn-snap-selfie" class="btn btn-primary">Snap Photo</button>
+                  <label class="btn btn-ghost file-btn" for="gb-file-input">Upload Photo</label>
+                  <input type="file" id="gb-file-input" name="gb_photo" accept="image/*" class="sr-only">
+                </div>
+              </div>
+
+              <div id="sticker-controls" class="sticker-controls" hidden>
+                <p class="field-label">Select a 4-color Reef Sticker:</p>
+                <div id="sticker-grid" class="sticker-grid" role="group" aria-label="Reef sticker choices"></div>
+              </div>
+
+              <div class="porthole-preview-wrap">
+                <div class="porthole-preview-stage">
+                  <div class="porthole-ring">
+                    <canvas id="gb-preview-canvas" class="crop-surface" tabindex="0" width="352" height="352" aria-label="352 by 352 circular 4-color e-ink porthole preview. Drag or use arrow keys to pan, scroll or press plus and minus to zoom."></canvas>
+                  </div>
+                  <div class="field preview-size-field">
+                    <div class="btn-row preview-size-presets" role="group" aria-label="Guestbook preview display size presets">
+                      <button type="button" class="btn btn-ghost btn-chip preview-size-preset" data-preview-size="140">Badge Scale (140px)</button>
+                      <button type="button" class="btn btn-ghost btn-chip preview-size-preset" data-preview-size="240">Medium (240px)</button>
+                      <button type="button" class="btn btn-ghost btn-chip preview-size-preset" data-preview-size="352">Full (352px)</button>
+                    </div>
+                  </div>
+                </div>
+                <div class="sliders-box" id="dither-sliders">
+                  <div class="field">
+                    <label for="gb-zoom">Zoom (<span id="gb-zoom-val">1.0x</span>)</label>
+                    <input type="range" id="gb-zoom" name="gb_zoom" min="100" max="400" step="5" value="100">
+                  </div>
+                  <div class="field">
+                    <label for="gb-brightness">Brightness (<span id="gb-brightness-val">0</span>)</label>
+                    <input type="range" id="gb-brightness" name="gb_brightness" min="-100" max="100" value="0">
+                  </div>
+                  <div class="field">
+                    <label for="gb-contrast">Contrast (<span id="gb-contrast-val">38</span>)</label>
+                    <input type="range" id="gb-contrast" name="gb_contrast" min="-100" max="180" value="38">
+                  </div>
+                  <button type="button" id="btn-reset-crop" class="btn btn-ghost btn-chip">Reset Zoom &amp; Contrast</button>
+                </div>
+              </div>
+            </div>
+
+            <form id="gb-form" class="gb-form">
+              <div class="field">
+                <label for="gb-name">Your Name (max 14 chars)</label>
+                <input type="text" id="gb-name" name="gb_name" maxlength="14" required placeholder="Alex" autocomplete="name">
+              </div>
+
+              <div class="field">
+                <label for="gb-note">Reef Note (optional, <span id="gb-note-count">0</span>/40 chars)</label>
+                <textarea id="gb-note" name="gb_note" maxlength="40" rows="2" placeholder="Web Bluetooth on a badge!! :D"></textarea>
+              </div>
+
+              <div id="gb-keep-photo-row" class="checkbox-row" hidden>
+                <input type="checkbox" id="gb-keep-photo">
+                <label for="gb-keep-photo">Keep Existing Photo (update name/note without re-uploading 31 KB)</label>
+              </div>
+
+              <progress id="gb-progress" class="upload-progress" max="100" value="0" hidden></progress>
+              <p id="gb-status" class="status-msg" role="status"></p>
+              <div id="gb-error-actions" class="btn-row" hidden>
+                <button type="button" id="btn-gb-copy-diag" class="btn btn-secondary btn-chip">Copy Diagnostics</button>
+                <span id="gb-copy-status" class="status-msg" role="status"></span>
+              </div>
+
+              <button type="submit" id="btn-gb-submit" class="btn btn-primary btn-lg">Send to Badge</button>
+
+              <div class="guestbook-log-wrap">
+                <div class="section-head">
+                  <h2>Recent Visitors on Flash</h2>
+                  <div class="btn-row">
+                    <button type="button" id="btn-gb-refresh" class="btn btn-ghost btn-chip">Refresh</button>
+                    <button type="button" id="btn-gb-random-pair" class="btn btn-secondary btn-chip">Show 2 Random Guests on Badge</button>
+                  </div>
+                </div>
+                <ul id="gb-log-list" class="guestbook-list"></ul>
+                <button type="button" id="btn-gb-more" class="btn btn-secondary" hidden>Load Older Visitors</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      </section>
+
+      <section id="view-tictactoe" class="route-view" data-view="tictactoe" hidden>
+        <div class="card game-card">
+          <div class="section-head">
+            <h1>Puffer Tac Toe</h1>
+            <span class="meta-chip" id="ttt-tally">Fugu 0 • Humans 0 • Draws 0</span>
+          </div>
+
+          <p id="ttt-status" class="game-banner" role="status">Your move! Place X on any open coral square.</p>
+
+          <div class="ttt-layout">
+            <div id="ttt-board" class="ttt-board" role="group" aria-label="Puffer Tac Toe 3 by 3 board"></div>
+            <div class="game-sidebar">
+              <div class="fugu-coach-card">
+                <div id="ttt-fugu-avatar" class="coach-avatar" aria-hidden="true"></div>
+                <p id="ttt-fugu-quote" class="coach-quote">"I'm a pufferfish, not a pushover. Go ahead, play X!"</p>
+              </div>
+              <button type="button" id="btn-ttt-reset" class="btn btn-primary btn-lg">New Match</button>
+              <p class="small-note">Live badge LED animations trace each move (~0.9-1.4s Fugu thinking pulse) and save match scores to your Guestbook profile.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="view-dont-puff" class="route-view" data-view="dont-puff" hidden>
+        <div class="card game-card">
+          <div class="section-head">
+            <h1>Don't Puff!</h1>
+            <span class="meta-chip" id="dp-record">Best: 0 Pearls (Maya)</span>
+          </div>
+
+          <div class="dp-hud">
+            <span class="pill pill-gold" id="dp-pearls">Pearls: 0 / 20</span>
+            <span class="pill" id="dp-flags">Flags: 0 / 5</span>
+            <span class="pill" id="dp-state-pill" hidden></span>
+          </div>
+
+          <div class="dp-toolbar" role="group" aria-label="Dive controls">
+            <button type="button" id="btn-dp-hint" class="btn btn-secondary">Safe Hint</button>
+            <button type="button" id="btn-dp-flag" class="btn btn-secondary" aria-pressed="false">Flag Mode: Off</button>
+            <button type="button" id="btn-dp-bank" class="btn btn-accent" disabled>Bank Pearls</button>
+            <button type="button" id="btn-dp-reset" class="btn btn-ghost">New Dive</button>
+          </div>
+
+          <p id="dp-explanation" class="game-banner" role="status">
+            Tap any closed clam to begin. Right-click a clam (or use Flag Mode on touch) to drop a nautical buoy flag.
+          </p>
+
+          <div class="dp-layout">
+            <div id="dp-board" class="dp-board" role="group" aria-label="Don't Puff 5 by 5 reef board"></div>
+            <div class="game-sidebar">
+              <div class="fugu-coach-card">
+                <div id="dp-fugu-avatar" class="coach-avatar" aria-hidden="true"></div>
+                <p id="dp-coach-text" class="coach-quote">"Open the clams to find pearls! But watch out for my puffer friends swimming around!"</p>
+              </div>
+              <div class="legend-card">
+                <p class="legend-title">Rules</p>
+                <ul class="legend-list">
+                  <li><strong>Nearby Puffers:</strong> Numbers on opened clams show how many puffer fish are nearby.</li>
+                  <li><strong>Optional Flags:</strong> Right-click a closed clam (or toggle Flag Mode on touch) to mark suspected puffer fish.</li>
+                  <li><strong>Win the Dive:</strong> Open all safe pearls without clicking a puffer fish to win.</li>
+                  <li><strong>Partial Credit:</strong> Even if you only open some pearls (by banking early or waking a puffer), you get partial credit for the pearls you opened.</li>
+                </ul>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="view-install" class="route-view" data-view="install" hidden>
+        <div class="card">
+          <div class="section-head">
+            <h1>Setup Fugu Badge</h1>
+            <span class="meta-chip">~123 KB Native (~133 KB w/ .boot0) • Self-Provisioning</span>
+          </div>
+
+          <p class="lead">
+            Flash a blank or updated Espruino ePaper Badge straight from Chrome over Web Bluetooth or USB-C Web Serial without cloning any repo or installing the Espruino IDE.
+          </p>
+
+          <div class="install-steps-grid">
+            <div class="install-steps-card">
+              <h2>Before Connecting</h2>
+              <ol class="steps-list">
+                <li><strong>USB-C Serial:</strong> Slide the badge power switch <strong>OFF then ON</strong> right before clicking <strong>USB-C Serial</strong> (deep sleep powers down the ESP32-C3 USB controller until power-cycled), then choose <strong>USB JTAG/serial debug unit</strong> (such as <code>ttyACM0</code>, <code>usbmodem</code>, or <code>COM</code>).</li>
+                <li><strong>Bluetooth LE:</strong> Or press rear <code>BTN2</code> (<code>D2</code>) on the badge for the guaranteed App QR code screen and 20-minute Bluetooth wake as <strong>Espruino Badge</strong> without power-cycling.</li>
+              </ol>
+            </div>
+            <div class="install-steps-card">
+              <h2>What Happens After Upload</h2>
+              <ol class="steps-list">
+                <li><strong>No power cycle needed:</strong> Reaching 100% evaluates the firmware immediately.</li>
+                <li><strong>Lights &amp; ~12s E-Ink Refresh:</strong> Perimeter ocean-cyan LEDs glow (&lt;= 60s) while the display draws the Guestbook-first Idle screen with large Fugu sprite and QR code.</li>
+                <li><strong>Controls:</strong> Short-press front <code>BTN1</code> (<code>D3</code>) to cycle 2-up Guestbook pairs, hold <code>BTN1</code> for 1s+ for the Game Leaderboard (Gold/Coral flash), press rear <code>BTN2</code> (<code>D2</code>) for the guaranteed App QR code screen + 20-minute <strong>Espruino Badge</strong> Bluetooth wake, and shake (<code>KX022</code>) to puff Fugu.</li>
+              </ol>
+            </div>
+          </div>
+
+          <div id="install-fw-notice" class="notice-card" hidden>
+            <strong>Espruino Firmware Notice:</strong>
+            <span id="install-fw-text"></span>
+          </div>
+
+          <div class="install-panel">
+            <div class="checkbox-row">
+              <input type="checkbox" id="inst-preserve" checked>
+              <label for="inst-preserve">Preserve existing guestbook photos and game scores in flash</label>
+            </div>
+
+            <div class="btn-row">
+              <button type="button" id="btn-install-start" class="btn btn-setup btn-lg">
+                <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.74 0-1.25.4-1.51 1z"/></svg>
+                <span>Setup Badge</span>
+              </button>
+              <button type="button" id="btn-install-hello" class="btn btn-secondary" aria-describedby="install-test-desc">Test Display (Basic Page)</button>
+            </div>
+            <p id="install-test-desc" class="small-note"><strong>Test Display (Basic Page)</strong> sends a quick 4-color test card to confirm the screen and firmware work without installing or overwriting the Fugu app.</p>
+
+            <progress id="install-progress" class="upload-progress" max="100" value="0" hidden></progress>
+            <p id="install-status" class="status-msg" role="status">Connect over BLE or USB-C Serial to provision.</p>
+            <div id="install-error-banner" class="notice-card notice-error" role="alert" hidden>
+              <p id="install-error-detail" class="install-error-detail"></p>
+              <p class="install-error-prompt">Click <strong>Copy Diagnostics</strong> below and paste the report here to diagnose the failure.</p>
+              <div class="btn-row">
+                <button type="button" id="btn-install-copy-diag" class="btn btn-primary">Copy Diagnostics</button>
+                <span id="install-copy-status" class="status-msg" role="status"></span>
+              </div>
+            </div>
+          </div>
+
+          <details class="accordion-card" id="install-fw-update-details">
+            <summary>Manual Firmware Update Instructions (Espressif+Flash)</summary>
+            <div class="details-body">
+              <p>
+                As of 2026-Nov, official <a href="https://www.espruino.com/Badge#firmware-updates" target="_blank" rel="noopener noreferrer" class="inline-link">espruino.com/Badge#firmware-updates</a> firmware for <code>EPAPER_BADGE</code> is <strong>2v29</strong> (<code>2v30</code> is unreleased upstream), and <a href="https://www.espruino.com/Espressif+Flash" target="_blank" rel="noopener noreferrer" class="inline-link">espruino.com/Espressif+Flash</a> only lists generic <code>ESP32C3</code> binaries rather than <code>EPAPER_BADGE</code>. Avoid flashing generic <code>2v30</code> (<code>2v29.535_esp32c3</code>) builds because generic <code>2v30</code> <code>ESP32C3</code> omits <code>EPAPER_BADGE</code> and disables NeoPixel LEDs.
+              </p>
+              <p>
+                If your badge already has generic <code>ESP32C3</code> flashed, clicking <strong>Setup Badge</strong> above automatically installs a <code>.boot0</code> recovery shim so the display, buttons, sleep, LEDs, and <code>KX022</code> shake work immediately until official <code>EPAPER_BADGE</code> firmware is restored.
+              </p>
+              <ol class="steps-list">
+                <li>Once upstream publishes official <code>EPAPER_BADGE</code> builds on <a href="https://www.espruino.com/Espressif+Flash" target="_blank" rel="noopener noreferrer" class="inline-link">espruino.com/Espressif+Flash</a> (see <a href="https://www.espruino.com/Badge#firmware-updates" target="_blank" rel="noopener noreferrer" class="inline-link">espruino.com/Badge#firmware-updates</a>), slide the power switch <strong>OFF then ON</strong> to wake USB-C.</li>
+                <li>Open <a href="https://www.espruino.com/Espressif+Flash" target="_blank" rel="noopener noreferrer" class="inline-link">espruino.com/Espressif+Flash</a>, pick <code>EPAPER_BADGE</code>, and flash the build.</li>
+                <li>Return here, connect over USB-C Serial or <code>BTN2</code> BLE, and click <strong>Setup Badge</strong>.</li>
+              </ol>
+            </div>
+          </details>
+
+          <details class="accordion-card" id="install-diag-details">
+            <summary>Badge Diagnostics &amp; Live Console</summary>
+            <div class="details-body">
+              <p id="diag-summary" class="diag-summary">Not probed yet. Connect a badge and click Read Badge Diagnostics.</p>
+              <div class="btn-row diag-actions">
+                <button type="button" id="btn-diag-read" class="btn btn-secondary">Read Badge Diagnostics</button>
+                <button type="button" id="btn-diag-probe-leds" class="btn btn-secondary">Probe LED Strip (0..9)</button>
+                <button type="button" id="btn-diag-selftest" class="btn btn-accent" aria-describedby="diag-selftest-desc">Update &amp; Run Self-Test</button>
+                <button type="button" id="btn-diag-clear" class="btn btn-ghost">Clear Console</button>
+                <button type="button" id="btn-diag-copy" class="btn btn-secondary">Copy Diagnostics</button>
+                <span id="diag-copy-status" class="status-msg" role="status"></span>
+              </div>
+              <p id="diag-selftest-desc" class="small-note">Automatically updates badge firmware if needed, then runs all 7 hardware checks (system layout, RPC &amp; storage, LED cues, leaderboard render, 352x352 FV photo upload + bit-exact read-back, live Puffer Tac Toe &amp; Don't Puff! gameplay scenarios, and leak/log audit).</p>
+              <p id="diag-selftest-status" class="status-msg" role="status" hidden></p>
+              <pre id="diag-console" class="console-log" aria-live="off"></pre>
+              <form id="diag-repl-form" class="diag-repl-form">
+                <label for="diag-repl-input" class="sr-only">Espruino console expression</label>
+                <input type="text" id="diag-repl-input" placeholder="Badge.epaperBusy" autocomplete="off">
+                <button type="submit" id="btn-diag-send" class="btn btn-secondary">Send</button>
+              </form>
+              <p class="field-label">Browser Console &amp; Uncaught Errors</p>
+              <pre id="diag-browser-console" class="console-log" aria-live="off"></pre>
+            </div>
+          </details>
+
+          <details class="accordion-card" id="install-eink-tuning-details">
+            <summary>E-Ink Screen Preview Tuning</summary>
+            <div class="details-body">
+              <p class="small-note">
+                Display-only preview calibration saved locally (<code>fugu_eink_preview_tuning_v1</code>). Adjusts how the 4 badge inks render in browser previews without modifying hardware quantization or uploaded pixels.
+              </p>
+              <div class="eink-tuning-layout">
+                <div class="eink-tuning-controls">
+                  <div class="checkbox-row">
+                    <input type="checkbox" id="eink-sim-toggle" checked>
+                    <label for="eink-sim-toggle">Simulated E-Ink Palette (uncheck for Raw 4-Color RGB)</label>
+                  </div>
+
+                  <div class="eink-color-grid">
+                    <div class="field eink-color-field">
+                      <label for="eink-color-black">Black Ink</label>
+                      <input type="color" id="eink-color-black" value="#000000">
+                    </div>
+                    <div class="field eink-color-field">
+                      <label for="eink-color-white">White Paper</label>
+                      <input type="color" id="eink-color-white" value="#e5e3d8">
+                    </div>
+                    <div class="field eink-color-field">
+                      <label for="eink-color-yellow">Yellow Ink</label>
+                      <input type="color" id="eink-color-yellow" value="#d2b532">
+                    </div>
+                    <div class="field eink-color-field">
+                      <label for="eink-color-red">Red Ink</label>
+                      <input type="color" id="eink-color-red" value="#7f180e">
+                    </div>
+                  </div>
+
+                  <div class="field">
+                    <label for="eink-contrast">Preview Contrast (<span id="eink-contrast-val">1.00</span>)</label>
+                    <input type="range" id="eink-contrast" min="0.5" max="1.8" step="0.05" value="1">
+                  </div>
+
+                  <div class="field">
+                    <label for="eink-warmth">Paper Warmth (<span id="eink-warmth-val">0</span>)</label>
+                    <input type="range" id="eink-warmth" min="-40" max="40" step="1" value="0">
+                  </div>
+
+                  <div class="eink-slot-row">
+                    <div class="field eink-slot-field">
+                      <label for="eink-cal-slot">Badge Flash Photo Slot</label>
+                      <select id="eink-cal-slot" name="eink_cal_slot"></select>
+                    </div>
+                    <button type="button" id="eink-cal-load-btn" class="btn btn-secondary">Load Photo from Badge</button>
+                  </div>
+
+                  <div class="field" id="eink-cal-cache-wrap" hidden>
+                    <span class="field-label">Remembered Badge Photos (click to compare)</span>
+                    <div id="eink-cal-cache-list" class="eink-cal-cache-list" role="group" aria-label="Remembered badge photos"></div>
+                  </div>
+
+                  <div class="btn-row">
+                    <button type="button" id="eink-cal-reset-btn" class="btn btn-ghost">Reset Defaults</button>
+                    <button type="button" id="eink-cal-copy-btn" class="btn btn-secondary">Copy Tuning JSON</button>
+                  </div>
+                  <p id="eink-cal-status" class="status-msg" role="status">Showing built-in 4-ink calibration swatch. Connect a badge to load a lossless 352x352 photo from flash.</p>
+                </div>
+
+                <div class="eink-cal-preview-stage">
+                  <div class="eink-cal-preview-wrap">
+                    <canvas id="eink-cal-canvas" width="352" height="352" aria-label="Lossless 352 by 352 4-color E-Ink calibration preview"></canvas>
+                  </div>
+                  <div class="field preview-size-field">
+                    <div class="btn-row preview-size-presets" role="group" aria-label="Calibration preview display size presets">
+                      <button type="button" class="btn btn-ghost btn-chip preview-size-preset" data-preview-size="140">Badge Scale (140px)</button>
+                      <button type="button" class="btn btn-ghost btn-chip preview-size-preset" data-preview-size="240">Medium (240px)</button>
+                      <button type="button" class="btn btn-ghost btn-chip preview-size-preset" data-preview-size="352">Full (352px)</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </details>
+
+          <div class="specs-grid">
+            <div class="spec-box">
+              <h2>Flash Budget (896 KB)</h2>
+              <ul>
+                <li><code>.bootcde</code> firmware script (~73.7 KB compacted)</li>
+                <li><code>.boot0</code> recovery shim (~9.6 KB on generic <code>ESP32C3</code> / 0 KB native)</li>
+                <li><code>fugu_sprites.bin</code> 11-entry FGSP 2-bit pack (~49.3 KB: 3x 88x88 Fugu + 3x 88x88 opacity masks + 5x 176x176 Reef Stickers, streamed slice-by-slice)</li>
+                <li>Up to 100 guestbook entries across hot/archive storage + 16 active 352x352 FV porthole photos across a 32-slot pool (<code>p_0..31.img</code>, auto-recycled to 2x Reef Stickers)</li>
+                <li>8 KB two-bank persistent log (<code>flog0</code> / <code>flog1</code>) + ~265 KB free Flash compaction headroom</li>
+              </ul>
+            </div>
+            <div class="spec-box">
+              <h2>Power &amp; Display Safety</h2>
+              <ul>
+                <li>2-hour ambient loop via 8 x 15m persisted <code>ESP32.deepSleep</code> (<code>2v29.500+</code> / <code>2v30+</code>)</li>
+                <li>Full-screen Sleep QR + <code>Badge.sleep()</code> button-wake fallback on <code>2v29</code></li>
+                <li>Strobe-free 8-LED C-arc engine with automatic 60-second cutoff on <code>LED_EN</code></li>
+                <li>Coalesced <code>Badge.showRendering</code> queue with error recovery &amp; boundary-flushed 8 KB flash logs</li>
+                <li>Open Espruino BLE UART REPL during the 20-minute BLE window (for trusted demo environments)</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <dialog id="app-confirm-dialog" class="app-dialog" aria-labelledby="confirm-dialog-title">
+      <h1 id="confirm-dialog-title" class="dialog-title">Confirm</h1>
+      <p id="confirm-dialog-body" class="dialog-body"></p>
+      <form method="dialog" class="btn-row dialog-actions">
+        <button type="submit" id="btn-dialog-cancel" class="btn btn-secondary" value="cancel" autofocus>Cancel</button>
+        <button type="submit" id="btn-dialog-alt" class="btn btn-secondary" value="alt" hidden>Create New Entry</button>
+        <button type="submit" id="btn-dialog-confirm" class="btn btn-primary" value="confirm">Continue</button>
+      </form>
+    </dialog>
+  </div>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
