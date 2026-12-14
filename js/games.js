@@ -792,3 +792,293 @@ export class TicTacToeGame {
     };
   }
 }
+
+// -------------------------------------------------------------------------
+// Reef Memory (Interactive Badge LED Sequence Game)
+// -------------------------------------------------------------------------
+export const MEMORY_CORNERS = Object.freeze([0, 3, 6, 9]);
+export const MEMORY_STEP_MS = 500;
+export const MEMORY_SWIPE_STEP_MS = 750;
+export const MEMORY_GAP_MS = 500;
+
+// Blues, purples, greens, and slightly yellow-leaning chartreuse (no pure yellow, orange, or red).
+export const MEMORY_CORNER_COLORS = Object.freeze({
+  0: Object.freeze({ idx: 0, name: "Cyan", hex: "#00c3ff", rgb: Object.freeze([0, 195, 255]) }),
+  3: Object.freeze({ idx: 3, name: "Violet", hex: "#9b55ff", rgb: Object.freeze([155, 85, 255]) }),
+  6: Object.freeze({ idx: 6, name: "Emerald", hex: "#19e68c", rgb: Object.freeze([25, 230, 140]) }),
+  9: Object.freeze({ idx: 9, name: "Chartreuse", hex: "#afee1a", rgb: Object.freeze([175, 238, 26]) }),
+});
+
+// Adjacent C-arc swipe segments only: 0-3, 3-6, 6-9 in either direction (never 0-9 or 9-0).
+export const MEMORY_SWIPE_PATHS = Object.freeze({
+  "0->3": Object.freeze({ code: "a", from: 0, to: 3, leds: Object.freeze([0, 1, 2, 3]) }),
+  "3->0": Object.freeze({ code: "b", from: 3, to: 0, leds: Object.freeze([3, 2, 1, 0]) }),
+  "3->6": Object.freeze({ code: "c", from: 3, to: 6, leds: Object.freeze([3, 4, 5, 6]) }),
+  "6->3": Object.freeze({ code: "d", from: 6, to: 3, leds: Object.freeze([6, 5, 4, 3]) }),
+  "6->9": Object.freeze({ code: "e", from: 6, to: 9, leds: Object.freeze([6, 7, 8, 9]) }),
+  "9->6": Object.freeze({ code: "f", from: 9, to: 6, leds: Object.freeze([9, 8, 7, 6]) }),
+});
+
+const MEMORY_SWIPE_LIST = Object.freeze(Object.values(MEMORY_SWIPE_PATHS));
+const MEMORY_CODE_TO_STEP = Object.freeze(
+  Object.fromEntries([
+    ...MEMORY_CORNERS.map((c) => [
+      String(c),
+      Object.freeze({ type: "tap", from: c, to: c, leds: Object.freeze([c]) }),
+    ]),
+    ...MEMORY_SWIPE_LIST.map((s) => [
+      s.code,
+      Object.freeze({ type: "swipe", from: s.from, to: s.to, leds: s.leds }),
+    ]),
+  ])
+);
+
+export const MEMORY_MISS_COLORS = Object.freeze([
+  Object.freeze({ name: "Crimson", hex: "#ff261e", rgb: Object.freeze([255, 38, 30]) }),
+  Object.freeze({ name: "Vermilion", hex: "#ff4d1a", rgb: Object.freeze([255, 77, 26]) }),
+  Object.freeze({ name: "Tangerine", hex: "#ff6b14", rgb: Object.freeze([255, 107, 20]) }),
+  Object.freeze({ name: "Coral Ember", hex: "#ff3338", rgb: Object.freeze([255, 51, 56]) }),
+  Object.freeze({ name: "Flame Orange", hex: "#ff7f11", rgb: Object.freeze([255, 127, 17]) }),
+]);
+
+export const MEMORY_MISS_CREATURES = Object.freeze(["starfish", "jellyfish", "octopus"]);
+
+// Horizontal 800x480 stage coordinates for the 4 corner targets and active snap reach near Fugu.
+export const MEMORY_STAGE_CORNER_COORDS = Object.freeze({
+  0: Object.freeze({ x: 344, y: 413 }),
+  3: Object.freeze({ x: 88, y: 413 }),
+  6: Object.freeze({ x: 88, y: 67 }),
+  9: Object.freeze({ x: 344, y: 67 }),
+});
+export const MEMORY_STAGE_ACTIVE_MAX_X = 544;
+
+export function findNearestMemoryCorner(stageX, stageY) {
+  if (
+    typeof stageX !== "number" ||
+    typeof stageY !== "number" ||
+    !Number.isFinite(stageX) ||
+    !Number.isFinite(stageY)
+  ) {
+    return null;
+  }
+  if (stageX < -12 || stageX > MEMORY_STAGE_ACTIVE_MAX_X || stageY < -12 || stageY > 492) {
+    return null;
+  }
+  let best = null;
+  let bestDistSq = Infinity;
+  for (const corner of MEMORY_CORNERS) {
+    const pt = MEMORY_STAGE_CORNER_COORDS[corner];
+    const dx = stageX - pt.x;
+    const dy = stageY - pt.y;
+    const d2 = dx * dx + dy * dy;
+    if (d2 < bestDistSq) {
+      bestDistSq = d2;
+      best = corner;
+    }
+  }
+  return best;
+}
+
+export function isValidMemoryCorner(idx) {
+  return idx === 0 || idx === 3 || idx === 6 || idx === 9;
+}
+
+export function isValidMemorySwipe(from, to) {
+  return Object.prototype.hasOwnProperty.call(MEMORY_SWIPE_PATHS, `${from}->${to}`);
+}
+
+export function getMemoryMovePath(move) {
+  if (!move) return [];
+  if (move.type === "tap" && isValidMemoryCorner(move.from)) return [move.from];
+  const entry = MEMORY_SWIPE_PATHS[`${move.from}->${move.to}`];
+  return entry ? entry.leds.slice() : [];
+}
+
+export function encodeMemoryStep(step) {
+  if (!step) throw new TypeError("Missing memory step");
+  if (step.type === "tap") {
+    if (!isValidMemoryCorner(step.from) || step.to !== step.from) {
+      throw new RangeError(`Invalid memory tap corner: ${step.from}`);
+    }
+    return String(step.from);
+  }
+  if (step.type === "swipe") {
+    const entry = MEMORY_SWIPE_PATHS[`${step.from}->${step.to}`];
+    if (!entry) throw new RangeError(`Invalid memory swipe: ${step.from}->${step.to}`);
+    return entry.code;
+  }
+  throw new RangeError(`Unknown memory step type: ${step.type}`);
+}
+
+export function decodeMemoryStep(code) {
+  const k = String(code || "");
+  if (!Object.prototype.hasOwnProperty.call(MEMORY_CODE_TO_STEP, k)) return null;
+  const s = MEMORY_CODE_TO_STEP[k];
+  return { type: s.type, from: s.from, to: s.to, leds: s.leds.slice() };
+}
+
+export function encodeMemorySequence(steps) {
+  return (Array.isArray(steps) ? steps : []).map(encodeMemoryStep).join("");
+}
+
+export class ReefMemoryGame {
+  constructor(options = {}) {
+    this.rng = typeof options.rng === "function" ? options.rng : defaultRng;
+    this.bestScore = typeof options.bestScore === "number" ? options.bestScore : 0;
+    this.reset();
+  }
+
+  reset() {
+    this.status = "idle"; // idle | showing | awaiting_input | round_clear | missed
+    this.sequence = [];
+    this.stepIndex = 0;
+    this.score = 0;
+    this.round = 0;
+    this.lastHit = null;
+    this.lastMiss = null;
+  }
+
+  _pickIndex(len) {
+    const r = this.rng();
+    const clamped = Number.isFinite(r) ? Math.min(0.999999999, Math.max(0, r)) : 0;
+    return Math.floor(clamped * len);
+  }
+
+  _makeStep(allowSwipe) {
+    if (!allowSwipe) {
+      const c = MEMORY_CORNERS[this._pickIndex(MEMORY_CORNERS.length)];
+      return { type: "tap", from: c, to: c };
+    }
+    const totalChoices = MEMORY_CORNERS.length + MEMORY_SWIPE_LIST.length;
+    const pick = this._pickIndex(totalChoices);
+    if (pick < MEMORY_CORNERS.length) {
+      const c = MEMORY_CORNERS[pick];
+      return { type: "tap", from: c, to: c };
+    }
+    const sw = MEMORY_SWIPE_LIST[pick - MEMORY_CORNERS.length];
+    return { type: "swipe", from: sw.from, to: sw.to };
+  }
+
+  start() {
+    this.reset();
+    this.sequence.push(this._makeStep(false));
+    this.round = 1;
+    this.stepIndex = 0;
+    this.status = "showing";
+    return this.getSnapshot();
+  }
+
+  markReadyForInput() {
+    if (this.status === "showing") {
+      this.status = "awaiting_input";
+    }
+    return this.getSnapshot();
+  }
+
+  nextRound() {
+    if (this.status !== "round_clear" && this.status !== "showing") {
+      return this.start();
+    }
+    const allowSwipe = this.sequence.length >= 2;
+    this.sequence.push(this._makeStep(allowSwipe));
+    this.round = this.sequence.length;
+    this.stepIndex = 0;
+    this.lastHit = null;
+    this.status = "showing";
+    return this.getSnapshot();
+  }
+
+  encodeForBadge() {
+    const s = encodeMemorySequence(this.sequence);
+    const durationMs = this.sequence.reduce(
+      (sum, step) => sum + (step.type === "swipe" ? MEMORY_SWIPE_STEP_MS : MEMORY_STEP_MS) + MEMORY_GAP_MS,
+      0
+    );
+    return {
+      s,
+      steps: this.sequence.length,
+      durationMs,
+    };
+  }
+
+  submitInput(move) {
+    if (this.status !== "awaiting_input") {
+      return { accepted: false, result: "ignored", snapshot: this.getSnapshot() };
+    }
+    if (!move || !isValidMemoryCorner(move.from) || !isValidMemoryCorner(move.to)) {
+      return { accepted: false, result: "invalid", snapshot: this.getSnapshot() };
+    }
+    const norm =
+      move.from === move.to
+        ? { type: "tap", from: move.from, to: move.from }
+        : { type: "swipe", from: move.from, to: move.to };
+    if (norm.type === "swipe" && !isValidMemorySwipe(norm.from, norm.to)) {
+      return { accepted: false, result: "invalid", snapshot: this.getSnapshot() };
+    }
+
+    const expected = this.sequence[this.stepIndex];
+    const matched =
+      expected &&
+      norm.type === expected.type &&
+      norm.from === expected.from &&
+      norm.to === expected.to;
+
+    if (matched) {
+      this.lastHit = { step: { ...expected }, stepIndex: this.stepIndex };
+      this.stepIndex += 1;
+      if (this.stepIndex >= this.sequence.length) {
+        this.score = this.sequence.length;
+        if (this.score > this.bestScore) this.bestScore = this.score;
+        this.status = "round_clear";
+        return {
+          accepted: true,
+          result: "round_clear",
+          expected: { ...expected },
+          move: norm,
+          snapshot: this.getSnapshot(),
+        };
+      }
+      return {
+        accepted: true,
+        result: "step_ok",
+        expected: { ...expected },
+        move: norm,
+        snapshot: this.getSnapshot(),
+      };
+    }
+
+    const missColor = MEMORY_MISS_COLORS[this._pickIndex(MEMORY_MISS_COLORS.length)];
+    const missCreature = MEMORY_MISS_CREATURES[this._pickIndex(MEMORY_MISS_CREATURES.length)];
+    this.status = "missed";
+    this.lastMiss = {
+      expected: expected ? { ...expected } : null,
+      actual: norm,
+      color: missColor,
+      creature: missCreature,
+      stepIndex: this.stepIndex,
+    };
+    return {
+      accepted: true,
+      result: "miss",
+      expected: expected ? { ...expected } : null,
+      actual: norm,
+      missColor,
+      missCreature,
+      snapshot: this.getSnapshot(),
+    };
+  }
+
+  getSnapshot() {
+    return {
+      status: this.status,
+      round: this.round,
+      score: this.score,
+      bestScore: this.bestScore,
+      stepIndex: this.stepIndex,
+      sequenceLength: this.sequence.length,
+      sequence: this.sequence.map((st) => ({ ...st })),
+      lastHit: this.lastHit ? { ...this.lastHit, step: { ...this.lastHit.step } } : null,
+      lastMiss: this.lastMiss ? { ...this.lastMiss } : null,
+    };
+  }
+}

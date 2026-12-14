@@ -19,11 +19,12 @@ Zero-build static HTML, CSS, and JavaScript web app, badge firmware, and browser
 - **Reef Games:**
   - **Puffer Tac Toe:** Play tic-tac-toe with the friendly pufferfish.
   - **Don't Puff!:** Play a sweeping game, watching out for hidden pufferfish.
+  - **Reef Memory:** Watch the badge's 10 perimeter LEDs flash corner cues and color-shifting left-edge swipes, then replicate the growing pattern on the web app.
 - **Badge Provisioning & Diagnostics via Web Bluetooth or USB-C Serial:** Connect over Chrome Web Bluetooth (or [Bluefy](https://bluefy.app/) on iOS) or USB-C Web Serial to install the Fugu Guestbook app onto a new badge and run badge diagnostics.
 
 ## Offline Badge Simulator
 
-Open the [browser simulator](https://googlechromelabs.github.io/fugu-badge/simulator.html) to run badge firmware locally with a live e-ink display, LED arc, buttons, shake trigger, and sample guests.
+Open the [browser simulator](https://googlechromelabs.github.io/fugu-badge/simulator.html) to run badge firmware locally with a live e-ink display, 10-LED perimeter arc, optional 4-second e-ink update delay, side-by-side companion web app view, buttons, shake trigger, and sample guests.
 
 ## Flash Budget & Architecture Notes
 

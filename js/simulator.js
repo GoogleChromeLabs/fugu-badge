@@ -43,10 +43,11 @@ import {
 
 const SCREEN_W = 800;
 const SCREEN_H = 480;
-const ARC_IDX = [1, 2, 3, 4, 5, 6, 7, 8];
+const LED_COUNT = 10;
 const BTN1_LONG_MS = 1000;
 const UPLOAD_CHUNK_DELAY_MS = 48;
 const MAX_UART_LINES = 100;
+const REALISTIC_EPD_DELAY_MS = 4000;
 
 const SAMPLE_VISITORS = Object.freeze([
   Object.freeze({
@@ -112,9 +113,14 @@ const simState = {
   lastScreenLabel: "--",
   rpcId: 1,
   ledOn: false,
-  targetLeds: new Float32Array(24),
-  displayLeds: new Float32Array(24),
+  targetLeds: new Float32Array(30),
+  displayLeds: new Float32Array(30),
   ledRafId: 0,
+  epdUpdateDelayMs: 0,
+  splitOpen: false,
+  iframeReady: false,
+  iframeBridgeDataFn: null,
+  iframeBridgeRuntime: null,
   accel: [0, 0, 1],
   shakeResetTimer: 0,
   shakeAnimTimer: 0,
@@ -313,7 +319,7 @@ function stepLedRaf() {
   let moving = false;
   const tgt = simState.targetLeds;
   const cur = simState.displayLeds;
-  for (let i = 0; i < 8; i++) {
+  for (let i = 0; i < LED_COUNT; i++) {
     const base = i * 3;
     let changed = false;
     for (let c = 0; c < 3; c++) {
@@ -349,16 +355,15 @@ function ensureLedRaf() {
 function handleLedWrite(ledArray, ledOn) {
   simState.ledOn = Boolean(ledOn);
   const tgt = simState.targetLeds;
-  if (!ledOn || !ledArray || ledArray.length < 27) {
+  if (!ledOn || !ledArray || ledArray.length < LED_COUNT * 3) {
     tgt.fill(0);
   } else {
-    for (let i = 0; i < 8; i++) {
-      const hwIdx = ARC_IDX[i];
-      const off = hwIdx * 3;
-      // Espruino NeoPixel GRB byte order: [G, R, B]
-      tgt[i * 3] = ledArray[off + 1] || 0;
-      tgt[i * 3 + 1] = ledArray[off] || 0;
-      tgt[i * 3 + 2] = ledArray[off + 2] || 0;
+    for (let i = 0; i < LED_COUNT; i++) {
+      const off = i * 3;
+      // Espruino NeoPixel GRB byte order: [G, R, B] mapped directly 1:1 to physical LEDs 0..9
+      tgt[off] = ledArray[off + 1] || 0;
+      tgt[off + 1] = ledArray[off] || 0;
+      tgt[off + 2] = ledArray[off + 2] || 0;
     }
   }
   ensureLedRaf();
@@ -370,7 +375,7 @@ function describeActiveLeds() {
   let sumR = 0;
   let sumG = 0;
   let sumB = 0;
-  for (let i = 0; i < 8; i++) {
+  for (let i = 0; i < LED_COUNT; i++) {
     const r = simState.targetLeds[i * 3];
     const g = simState.targetLeds[i * 3 + 1];
     const b = simState.targetLeds[i * 3 + 2];
@@ -385,7 +390,7 @@ function describeActiveLeds() {
   const avgR = Math.round(sumR / lit);
   const avgG = Math.round(sumG / lit);
   const avgB = Math.round(sumB / lit);
-  return `ON (${lit}/8 lit, avg rgb(${avgR},${avgG},${avgB}))`;
+  return `ON (${lit}/${LED_COUNT} lit, avg rgb(${avgR},${avgG},${avgB}))`;
 }
 
 function refreshTelemetry() {
@@ -534,8 +539,110 @@ function cancelUploadDemo(sendAbort = true) {
   }
 }
 
+function setBridgeStatus(msg) {
+  const el = $("sim-bridge-status");
+  if (el) el.textContent = String(msg || "");
+}
+
+function canUseSameOriginBridge() {
+  return Boolean(
+    typeof window !== "undefined" &&
+      window.location &&
+      typeof window.location.origin === "string" &&
+      window.location.origin !== "null" &&
+      window.location.origin.length > 0 &&
+      !globalThis.__FUGU_SIM_BUNDLED__
+  );
+}
+
+function postToWebAppIframe(msg) {
+  if (!canUseSameOriginBridge()) return false;
+  const frame = $("sim-webapp-frame");
+  if (!frame || !frame.contentWindow) return false;
+  try {
+    frame.contentWindow.postMessage(msg, window.location.origin);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function detachIframeBridgeListener() {
+  const prevRt = simState.iframeBridgeRuntime;
+  const prevFn = simState.iframeBridgeDataFn;
+  simState.iframeBridgeRuntime = null;
+  simState.iframeBridgeDataFn = null;
+  if (prevRt && prevRt.connection && typeof prevRt.connection.off === "function" && prevFn) {
+    prevRt.connection.off("data", prevFn);
+  }
+}
+
+function attachIframeBridgeToRuntime(rt) {
+  detachIframeBridgeListener();
+  if (!rt || !rt.connection || !simState.iframeReady || !canUseSameOriginBridge()) return;
+  const onRx = (chunk) => {
+    postToWebAppIframe({ type: "fugu-sim-rx", payload: String(chunk || "") });
+  };
+  rt.connection.on("data", onRx);
+  simState.iframeBridgeRuntime = rt;
+  simState.iframeBridgeDataFn = onRx;
+  if (postToWebAppIframe({ type: "fugu-sim-attached" })) {
+    setBridgeStatus("Live UART Linked");
+  }
+}
+
+function setSplitViewOpen(open) {
+  if (!canUseSameOriginBridge()) return;
+  simState.splitOpen = Boolean(open);
+  const shell = document.querySelector(".sim-shell");
+  const panel = $("sim-webapp-panel");
+  const btn = $("btn-toggle-webapp");
+  if (shell) shell.classList.toggle("is-split", simState.splitOpen);
+  if (panel) panel.hidden = !simState.splitOpen;
+  if (btn) {
+    btn.hidden = false;
+    btn.setAttribute("aria-pressed", simState.splitOpen ? "true" : "false");
+    btn.textContent = simState.splitOpen ? "Hide Web App Pane" : "Side-by-Side Web App";
+  }
+  const frame = $("sim-webapp-frame");
+  if (simState.splitOpen && frame && !frame.getAttribute("src")) {
+    setBridgeStatus("Loading companion web app...");
+    frame.setAttribute("src", "./index.html?sim=1#memory");
+  }
+}
+
+function handleIframeMessage(ev) {
+  if (!canUseSameOriginBridge()) return;
+  const frame = $("sim-webapp-frame");
+  if (!frame || !frame.contentWindow) return;
+  if (ev.origin !== window.location.origin || ev.origin === "null" || ev.source !== frame.contentWindow) {
+    return;
+  }
+  const data = ev.data;
+  if (!data || typeof data !== "object") return;
+  if (data.type === "fugu-sim-ready") {
+    simState.iframeReady = true;
+    if (simState.runtime) {
+      attachIframeBridgeToRuntime(simState.runtime);
+    }
+    return;
+  }
+  if (data.type === "fugu-sim-detach") {
+    detachIframeBridgeListener();
+    setBridgeStatus("Bridge detached");
+    return;
+  }
+  if (data.type === "fugu-sim-tx" && typeof data.payload === "string") {
+    const rt = simState.runtime;
+    if (rt && rt.connection && typeof rt.connection.write === "function") {
+      rt.connection.write(data.payload);
+    }
+  }
+}
+
 function bootSimulatorRuntime(guestCount = simState.guestCount) {
   cancelUploadDemo(false);
+  detachIframeBridgeListener();
   simState.btn1Held = false;
   simState.btn1AutoHoldActive = false;
   clearBtn1HoldMeter(0);
@@ -573,6 +680,7 @@ function bootSimulatorRuntime(guestCount = simState.guestCount) {
     slicedRendering: true,
     enableDirect2bpp: true,
     useFakeTimers: false,
+    epdUpdateDelayMs: simState.epdUpdateDelayMs,
     vectorFontRenderer: createVectorFontRenderer(),
     onLedWrite: handleLedWrite,
     onRender: handleRenderFrame,
@@ -588,6 +696,9 @@ function bootSimulatorRuntime(guestCount = simState.guestCount) {
   appendUartLine(`[sim] Cold booting ESP32C3_IDF4 2v29 (${guestCount} sample guest${guestCount === 1 ? "" : "s"})`);
   rt.coldBoot();
   ensureAccelBridge(rt);
+  if (simState.iframeReady) {
+    attachIframeBridgeToRuntime(rt);
+  }
 
   if (!simState.lastFramebuffer && typeof rt.getLastFramebuffer === "function") {
     const fb = rt.getLastFramebuffer();
@@ -955,6 +1066,32 @@ function wireControls() {
     });
   }
 
+  const btnEpdDelay = $("btn-epd-delay");
+  if (btnEpdDelay) {
+    btnEpdDelay.addEventListener("click", () => {
+      simState.epdUpdateDelayMs = simState.epdUpdateDelayMs > 0 ? 0 : REALISTIC_EPD_DELAY_MS;
+      const enabled = simState.epdUpdateDelayMs > 0;
+      btnEpdDelay.setAttribute("aria-pressed", enabled ? "true" : "false");
+      if (simState.runtime && typeof simState.runtime.setEpdUpdateDelayMs === "function") {
+        simState.runtime.setEpdUpdateDelayMs(simState.epdUpdateDelayMs);
+      }
+      const msg = enabled
+        ? "Realistic E-Ink refresh delay enabled (4s epdUpdate while LEDs run live)."
+        : "Fast instant E-Ink refresh restored (0ms delay).";
+      setStatusBanner(msg);
+      announce(msg);
+    });
+  }
+
+  const btnToggleWebapp = $("btn-toggle-webapp");
+  if (btnToggleWebapp) {
+    btnToggleWebapp.addEventListener("click", () => {
+      setSplitViewOpen(!simState.splitOpen);
+    });
+  }
+
+  window.addEventListener("message", handleIframeMessage);
+
   document.querySelectorAll("[data-guests]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const count = Number(btn.getAttribute("data-guests"));
@@ -1059,6 +1196,7 @@ function wireControls() {
 
   window.addEventListener("beforeunload", () => {
     cancelUploadDemo(false);
+    detachIframeBridgeListener();
     if (simState.telemetryTimer) clearInterval(simState.telemetryTimer);
     if (simState.runtime) {
       try {
@@ -1110,6 +1248,10 @@ async function initSimulator() {
 
     bootSimulatorRuntime(3);
 
+    if (canUseSameOriginBridge()) {
+      setSplitViewOpen(true);
+    }
+
     simState.telemetryTimer = setInterval(refreshTelemetry, 250);
     window.__FUGU_SIM__ = {
       get runtime() {
@@ -1118,6 +1260,7 @@ async function initSimulator() {
       switchSampleGuests,
       renderFramebufferToCanvas,
       bootSimulatorRuntime,
+      setSplitViewOpen,
     };
   } catch (err) {
     const msg = err && err.message ? err.message : String(err);

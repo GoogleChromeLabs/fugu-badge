@@ -661,6 +661,60 @@ export function getOpenClamPearlSvg(opts = {}) {
 }
 
 /**
+ * Builds a dynamically red/orange tinted inline SVG for the Reef Memory
+ * blocking sea creatures (starfish, jellyfish, or octopus).
+ */
+export function getMemoryBlockerSvg(creature = "starfish", colorHex = "#ff4d1a", opts = {}) {
+  const safeHex = /^#[0-9a-fA-F]{6}$/.test(String(colorHex || "")) ? String(colorHex) : "#ff4d1a";
+  const cls = typeof opts.className === "string" && opts.className
+    ? opts.className.replace(/[^a-zA-Z0-9 _-]/g, "")
+    : "mem-blocker-svg";
+  const gid = `mb_${++_fuguSvgSeq}`;
+  const defs =
+    `<defs><radialGradient id="${gid}" cx="38%" cy="32%" r="70%">` +
+    '<stop offset="0%" stop-color="#fff1e6" stop-opacity="0.92"/>' +
+    `<stop offset="32%" stop-color="${safeHex}"/>` +
+    `<stop offset="100%" stop-color="${safeHex}" stop-opacity="0.88"/>` +
+    "</radialGradient></defs>";
+  let body;
+  if (creature === "jellyfish") {
+    body =
+      `<path d="M26 56 C24 24 42 12 64 12 C86 12 104 24 102 56 C94 64 84 56 76 62 C68 68 60 68 52 62 C44 56 34 64 26 56 Z" fill="url(#${gid})" stroke="#1f1210" stroke-width="4" stroke-linejoin="round"/>` +
+      '<ellipse cx="50" cy="30" rx="14" ry="7" fill="#ffffff" opacity="0.34" transform="rotate(-18 50 30)"/>' +
+      '<circle cx="52" cy="43" r="5" fill="#1f1210"/><circle cx="76" cy="43" r="5" fill="#1f1210"/>' +
+      '<circle cx="50.5" cy="41.5" r="1.8" fill="#ffffff"/><circle cx="74.5" cy="41.5" r="1.8" fill="#ffffff"/>' +
+      '<path d="M56 52 Q64 47 72 52" fill="none" stroke="#1f1210" stroke-width="3" stroke-linecap="round"/>' +
+      `<path d="M36 62 C30 78 44 92 34 112 M50 64 C48 82 58 96 50 116 M64 66 C68 84 58 98 66 118 M78 64 C84 82 74 96 82 115 M92 62 C98 78 86 92 94 110" fill="none" stroke="${safeHex}" stroke-width="6.5" stroke-linecap="round"/>` +
+      '<path d="M36 62 C30 78 44 92 34 112 M50 64 C48 82 58 96 50 116 M64 66 C68 84 58 98 66 118 M78 64 C84 82 74 96 82 115 M92 62 C98 78 86 92 94 110" fill="none" stroke="#1f1210" stroke-width="2" stroke-linecap="round" opacity="0.55"/>';
+  } else if (creature === "octopus") {
+    body =
+      `<path d="M20 92 C14 78 24 68 38 72 M32 108 C24 94 34 80 48 80 M52 114 C48 98 54 84 62 82 M76 114 C80 98 74 84 66 82 M96 108 C104 94 94 80 80 80 M108 92 C114 78 104 68 90 72" fill="none" stroke="${safeHex}" stroke-width="11" stroke-linecap="round"/>` +
+      '<path d="M20 92 C14 78 24 68 38 72 M32 108 C24 94 34 80 48 80 M52 114 C48 98 54 84 62 82 M76 114 C80 98 74 84 66 82 M96 108 C104 94 94 80 80 80 M108 92 C114 78 104 68 90 72" fill="none" stroke="#1f1210" stroke-width="3.2" stroke-linecap="round"/>' +
+      `<path d="M32 58 C26 30 40 12 64 12 C88 12 102 30 96 58 C94 74 82 82 64 82 C46 82 34 74 32 58 Z" fill="url(#${gid})" stroke="#1f1210" stroke-width="4" stroke-linejoin="round"/>` +
+      '<ellipse cx="50" cy="28" rx="11" ry="6" fill="#ffffff" opacity="0.32" transform="rotate(-22 50 28)"/>' +
+      '<circle cx="51" cy="54" r="8" fill="#ffffff" stroke="#1f1210" stroke-width="3"/>' +
+      '<circle cx="77" cy="54" r="8" fill="#ffffff" stroke="#1f1210" stroke-width="3"/>' +
+      '<circle cx="53" cy="55" r="4" fill="#1f1210"/><circle cx="79" cy="55" r="4" fill="#1f1210"/>' +
+      '<path d="M44 44 L58 49 M84 44 L70 49" stroke="#1f1210" stroke-width="3.2" stroke-linecap="round"/>' +
+      '<path d="M56 70 Q64 64 72 70" fill="none" stroke="#1f1210" stroke-width="3" stroke-linecap="round"/>';
+  } else {
+    body =
+      `<path d="M64 10 L79 44 L116 48 L88 73 L96 110 L64 90 L32 110 L40 73 L12 48 L49 44 Z" fill="url(#${gid})" stroke="#1f1210" stroke-width="4.2" stroke-linejoin="round"/>` +
+      '<circle cx="64" cy="28" r="3" fill="#fff7ed" opacity="0.7"/>' +
+      '<circle cx="96" cy="53" r="3" fill="#fff7ed" opacity="0.7"/>' +
+      '<circle cx="32" cy="53" r="3" fill="#fff7ed" opacity="0.7"/>' +
+      '<circle cx="83" cy="91" r="3" fill="#fff7ed" opacity="0.7"/>' +
+      '<circle cx="45" cy="91" r="3" fill="#fff7ed" opacity="0.7"/>' +
+      '<circle cx="53" cy="58" r="6" fill="#ffffff" stroke="#1f1210" stroke-width="2.6"/>' +
+      '<circle cx="75" cy="58" r="6" fill="#ffffff" stroke="#1f1210" stroke-width="2.6"/>' +
+      '<circle cx="54" cy="59" r="3" fill="#1f1210"/><circle cx="76" cy="59" r="3" fill="#1f1210"/>' +
+      '<path d="M47 49 L59 53 M81 49 L69 53" stroke="#1f1210" stroke-width="3" stroke-linecap="round"/>' +
+      '<path d="M56 74 Q64 68 72 74" fill="none" stroke="#1f1210" stroke-width="3" stroke-linecap="round"/>';
+  }
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" class="${cls}" aria-hidden="true" focusable="false">${defs}${body}</svg>`;
+}
+
+/**
  * Clears pixels outside `rInner` (default 166 for 352x352 circular portholes) to EPAPER4 white.
  * Accepts an ImageData object, RGBA buffer, or Uint8Array palette index buffer.
  */

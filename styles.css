@@ -1562,6 +1562,456 @@ dialog.app-dialog[open] {
   margin-top: 4px;
 }
 
+/* -------------------------------------------------------------------------
+ * Reef Memory (Interactive Badge LED Sequence Game) & Simulator Embed Mode
+ * ------------------------------------------------------------------------- */
+.mem-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.mem-intro {
+  margin: 0;
+  font-size: 0.96rem;
+  color: var(--ink-muted);
+}
+
+.mem-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.mem-stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 800 / 480;
+  border-radius: 20px;
+  border: 3px solid var(--pure-black);
+  background:
+    radial-gradient(circle at 22% 50%, rgba(14, 116, 144, 0.34) 0%, rgba(7, 29, 43, 0.94) 68%),
+    linear-gradient(135deg, #071b29 0%, #0d2f44 55%, #092030 100%);
+  box-shadow: inset 0 4px 18px rgba(0, 0, 0, 0.52), 0 4px 0 var(--pure-black);
+  overflow: hidden;
+  touch-action: none;
+  user-select: none;
+}
+
+.mem-tracks-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.mem-track-line {
+  stroke: rgba(148, 226, 255, 0.24);
+  stroke-width: 10;
+  stroke-linecap: round;
+  stroke-dasharray: 14 14;
+}
+
+.mem-swipe-trail {
+  stroke-width: 16;
+  stroke-linecap: round;
+  opacity: 0;
+  transition: opacity 0.14s ease;
+}
+
+.mem-swipe-trail.is-visible {
+  opacity: 0.92;
+}
+
+.mem-corners {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+}
+
+.mem-stage[data-phase="awaiting_input"] {
+  cursor: pointer;
+}
+
+.mem-corner-btn {
+  --orb-color: #00c3ff;
+  --orb-rgb: 0, 195, 255;
+  position: absolute;
+  width: clamp(76px, 14.2%, 108px);
+  height: auto;
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  border: 2.5px solid rgba(var(--orb-rgb), 0.72);
+  background: radial-gradient(circle at 38% 34%, rgba(255, 255, 255, 0.28) 0%, rgba(var(--orb-rgb), 0.24) 50%, rgba(6, 22, 34, 0.78) 100%);
+  box-shadow: 0 0 18px rgba(var(--orb-rgb), 0.36), inset 0 0 14px rgba(var(--orb-rgb), 0.28);
+  cursor: pointer;
+  touch-action: none;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  transition: transform 0.12s ease, box-shadow 0.12s ease, opacity 0.16s ease;
+}
+
+.mem-corner-btn:focus-visible {
+  outline: 3px solid #ffffff;
+  outline-offset: 3px;
+}
+
+.mem-corner-btn[data-corner="0"] {
+  --orb-color: #00c3ff;
+  --orb-rgb: 0, 195, 255;
+  left: 43%;
+  top: 86%;
+}
+
+.mem-corner-btn[data-corner="3"] {
+  --orb-color: #9b55ff;
+  --orb-rgb: 155, 85, 255;
+  left: 11%;
+  top: 86%;
+}
+
+.mem-corner-btn[data-corner="6"] {
+  --orb-color: #19e68c;
+  --orb-rgb: 25, 230, 140;
+  left: 11%;
+  top: 14%;
+}
+
+.mem-corner-btn[data-corner="9"] {
+  --orb-color: #afee1a;
+  --orb-rgb: 175, 238, 26;
+  left: 43%;
+  top: 14%;
+}
+
+.mem-orb-glow {
+  width: 56%;
+  height: 56%;
+  border-radius: 50%;
+  background: radial-gradient(circle at 36% 32%, #ffffff 0%, var(--orb-color) 54%, rgba(var(--orb-rgb), 0.18) 100%);
+  box-shadow: 0 0 18px rgba(var(--orb-rgb), 0.78);
+  pointer-events: none;
+}
+
+.mem-stage[data-phase="watching-badge"] .mem-corner-btn,
+.mem-stage[data-phase="idle"] .mem-corner-btn {
+  opacity: 0.56;
+}
+
+.mem-stage[data-phase="awaiting_input"] .mem-corner-btn:hover {
+  transform: translate(-50%, -50%) scale(1.08);
+  box-shadow: 0 0 24px rgba(var(--orb-rgb), 0.72), inset 0 0 14px rgba(var(--orb-rgb), 0.48);
+}
+
+.mem-corner-btn.is-lit,
+.mem-corner-btn.is-dragging {
+  opacity: 1 !important;
+  transform: translate(-50%, -50%) scale(1.16);
+  background: radial-gradient(circle at 38% 34%, #ffffff 0%, var(--orb-color) 62%, rgba(var(--orb-rgb), 0.92) 100%);
+  box-shadow: 0 0 26px rgba(var(--orb-rgb), 0.96), 0 0 44px rgba(var(--orb-rgb), 0.65);
+}
+
+.mem-fx-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.mem-food-orb {
+  position: absolute;
+  left: var(--from-x, 11%);
+  top: var(--from-y, 88%);
+  width: clamp(24px, 5.2%, 38px);
+  height: clamp(24px, 8.6%, 38px);
+  aspect-ratio: 1;
+  margin-left: -18px;
+  margin-top: -18px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #ffffff 0%, var(--orb-a, #00c3ff) 48%, var(--orb-b, #00c3ff) 100%);
+  box-shadow: 0 0 20px var(--orb-a, #00c3ff), 0 0 34px var(--orb-b, #00c3ff);
+  will-change: transform, opacity;
+}
+
+@keyframes mem-orb-eat {
+  0% {
+    transform: translate(0, 0) scale(1.1);
+    opacity: 1;
+  }
+  72% {
+    transform: translate(var(--dx, 180px), var(--dy, -80px)) scale(0.85);
+    opacity: 0.96;
+  }
+  100% {
+    transform: translate(var(--dx, 180px), var(--dy, -80px)) scale(0.12);
+    opacity: 0;
+  }
+}
+
+@keyframes mem-orb-miss {
+  0% {
+    transform: translate(0, 0) scale(1.05);
+    opacity: 1;
+  }
+  100% {
+    transform: translate(var(--dx, 460px), var(--dy, -24px)) scale(0.75);
+    opacity: 0;
+  }
+}
+
+.mem-food-orb.is-eating {
+  animation: mem-orb-eat 0.52s cubic-bezier(0.22, 0.85, 0.36, 1) forwards;
+}
+
+.mem-food-orb.is-missed-drift {
+  animation: mem-orb-miss 0.95s ease-in forwards;
+}
+
+.mem-fugu-wrap {
+  position: absolute;
+  left: 48%;
+  top: 13%;
+  width: 44%;
+  height: 74%;
+  pointer-events: none;
+  z-index: 2;
+  will-change: transform, opacity;
+}
+
+.mem-fugu-avatar {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  animation: mem-fugu-swim 2.6s ease-in-out infinite;
+}
+
+.mem-fugu-avatar svg {
+  width: 100%;
+  height: 100%;
+  filter: drop-shadow(0 8px 14px rgba(0, 0, 0, 0.42));
+}
+
+@keyframes mem-fugu-swim {
+  0%, 100% { transform: translate(0, 0) rotate(0deg); }
+  50% { transform: translate(-6px, -7px) rotate(-1.6deg); }
+}
+
+@keyframes mem-fugu-nibble {
+  0% { transform: translate(0, 0) scale(1); }
+  35% { transform: translate(-22px, -4px) scale(1.06, 0.96); }
+  65% { transform: translate(-10px, 2px) scale(0.98, 1.04); }
+  100% { transform: translate(0, 0) scale(1); }
+}
+
+@keyframes mem-fugu-pushed {
+  0% { transform: translate(0, 0) rotate(0deg); opacity: 1; }
+  34% { transform: translate(0, 0) rotate(0deg); opacity: 1; }
+  46% { transform: translate(12px, -4px) rotate(6deg); opacity: 1; }
+  100% { transform: translate(155%, 8px) rotate(12deg); opacity: 0; }
+}
+
+.mem-fugu-wrap.is-nibbling {
+  animation: mem-fugu-nibble 0.44s ease-out;
+}
+
+.mem-fugu-wrap.is-pushed-right {
+  animation: mem-fugu-pushed 1.45s cubic-bezier(0.32, 0.1, 0.65, 1) forwards;
+}
+
+.mem-blocker-wrap {
+  position: absolute;
+  left: 14%;
+  top: 24%;
+  width: 28%;
+  height: 50%;
+  pointer-events: none;
+  z-index: 5;
+  will-change: transform, opacity;
+}
+
+.mem-blocker-wrap svg {
+  width: 100%;
+  height: 100%;
+  filter: drop-shadow(0 0 18px var(--blocker-glow, #ff4d1a));
+}
+
+@keyframes mem-blocker-push {
+  0% { transform: translate(-40%, 8px) scale(0.55); opacity: 0; }
+  28% { transform: translate(86%, -2px) scale(1.06); opacity: 1; }
+  44% { transform: translate(96%, -4px) scale(1.04); opacity: 1; }
+  100% { transform: translate(310%, 8px) scale(0.98); opacity: 0; }
+}
+
+.mem-blocker-wrap.is-blocking {
+  animation: mem-blocker-push 1.45s cubic-bezier(0.28, 0.16, 0.6, 1) forwards;
+}
+
+.mem-look-overlay {
+  position: absolute;
+  left: 46%;
+  top: 12%;
+  width: 48%;
+  height: 76%;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  z-index: 6;
+}
+
+.mem-look-overlay[hidden] {
+  display: none;
+}
+
+@keyframes mem-look-pulse {
+  0%, 100% {
+    transform: scale(1);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55), 0 0 0 0 rgba(255, 204, 51, 0.65);
+  }
+  50% {
+    transform: scale(1.04);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.6), 0 0 26px 6px rgba(255, 204, 51, 0.72);
+  }
+}
+
+.mem-look-callout {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 14px 18px;
+  max-width: 94%;
+  text-align: center;
+  border-radius: 18px;
+  border: 3px solid var(--pure-black);
+  background: rgba(255, 212, 59, 0.96);
+  color: var(--pure-black);
+  animation: mem-look-pulse 1.1s ease-in-out infinite;
+}
+
+.mem-look-title {
+  font-size: clamp(1.05rem, 2.3vw, 1.42rem);
+  font-weight: 900;
+  line-height: 1.12;
+  letter-spacing: -0.01em;
+}
+
+.mem-look-sub {
+  font-size: clamp(0.78rem, 1.5vw, 0.92rem);
+  font-weight: 800;
+  opacity: 0.88;
+}
+
+.mem-kbd-swipes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.mem-kbd-label {
+  font-size: 0.82rem;
+  font-weight: 800;
+  color: var(--ocean-deep);
+}
+
+.mem-swipe-pair {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 6px;
+  border-radius: 999px;
+  background: rgba(14, 116, 144, 0.08);
+  border: 1.5px solid rgba(11, 47, 68, 0.16);
+}
+
+.mem-pair-label {
+  font-size: 0.74rem;
+  font-weight: 900;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--ocean-deep);
+  padding-inline: 4px 2px;
+}
+
+.mem-swipe-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-block-size: 38px;
+  padding: 5px 10px;
+  font-size: 0.8rem;
+}
+
+.mem-dot {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: var(--dot, #00c3ff);
+  border: 1.5px solid var(--pure-black);
+  display: inline-block;
+  flex: none;
+}
+
+/* Compact chrome when embedded inside simulator.html?sim=1 split view */
+body.sim-embedded {
+  background: var(--surface-tint);
+}
+
+body.sim-embedded .app-shell {
+  padding: 8px 10px 16px;
+  gap: 8px;
+}
+
+body.sim-embedded .top-header,
+body.sim-embedded #install-sim-link {
+  display: none !important;
+}
+
+body.sim-embedded .primary-nav {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  gap: 5px;
+  padding: 5px;
+}
+
+body.sim-embedded .nav-tab {
+  min-block-size: 34px;
+  padding: 5px 9px;
+  font-size: 0.78rem;
+  white-space: nowrap;
+  flex: 1 0 auto;
+}
+
+body.sim-embedded .card {
+  padding: 12px 14px;
+}
+
+body.sim-embedded .mem-card {
+  gap: 8px;
+}
+
+body.sim-embedded .mem-intro {
+  font-size: 0.84rem;
+  line-height: 1.35;
+}
+
+body.sim-embedded .game-banner {
+  padding: 8px 12px;
+  font-size: 0.88rem;
+}
+
+body.sim-embedded #btn-mem-start {
+  min-block-size: 40px;
+  padding: 6px 16px;
+  font-size: 0.92rem;
+}
+
 @media (min-width: 780px) {
   .hero-card {
     grid-template-columns: 1.45fr 1fr;

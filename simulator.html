@@ -19,7 +19,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Real-Firmware Badge Simulator | Project Fugu E-Ink Badge</title>
-  <meta name="description" content="Zero-CDN offline interactive simulator running the real Project Fugu Espruino ePaper Badge firmware with 8-LED C-arc visualization, Espruino Vector stroke font, BTN1 press-and-hold, KX022 shake, and live perceptual e-ink rendering.">
+  <meta name="description" content="Zero-CDN offline interactive simulator running the real Project Fugu Espruino ePaper Badge firmware with 10-LED C-arc visualization, Espruino Vector stroke font, BTN1 press-and-hold, KX022 shake, live perceptual e-ink rendering, and side-by-side companion web app.">
   <link rel="stylesheet" href="./styles.css">
   <style>
     html {
@@ -38,6 +38,61 @@
       display: flex;
       flex-direction: column;
       gap: 16px;
+    }
+
+    .sim-shell.is-split {
+      max-width: 1580px;
+    }
+
+    .sim-workspace-grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 16px;
+      align-items: start;
+    }
+
+    .sim-shell.is-split .sim-workspace-grid {
+      grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+    }
+
+    @media (max-width: 1079px) {
+      .sim-shell.is-split .sim-workspace-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .sim-webapp-panel {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .sim-webapp-panel[hidden] {
+      display: none;
+    }
+
+    .sim-webapp-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .sim-webapp-head h2 {
+      margin: 0;
+      font-size: 1.08rem;
+      font-weight: 900;
+    }
+
+    .sim-webapp-frame {
+      width: 100%;
+      height: clamp(620px, 78dvh, 880px);
+      border: 2.5px solid var(--pure-black);
+      border-radius: 14px;
+      background: var(--surface-tint);
+      display: block;
     }
 
     .sim-brand-heading {
@@ -195,15 +250,22 @@
       user-select: none;
     }
 
-    /* 8 perimeter C-arc LEDs (ARC_IDX = [1..8]) wrapping the left short edge */
-    #sim-led-0 { left: 44%; bottom: 10px; margin-left: -8px; }
-    #sim-led-1 { left: 30%; bottom: 10px; margin-left: -8px; }
-    #sim-led-2 { left: 16%; bottom: 10px; margin-left: -8px; }
-    #sim-led-3 { left: 10px; top: 66%; margin-top: -8px; }
-    #sim-led-4 { left: 10px; top: 34%; margin-top: -8px; }
-    #sim-led-5 { left: 16%; top: 10px; margin-left: -8px; }
-    #sim-led-6 { left: 30%; top: 10px; margin-left: -8px; }
-    #sim-led-7 { left: 44%; top: 10px; margin-left: -8px; }
+    .sim-led[data-corner="true"] {
+      outline: 1.5px solid rgba(255, 255, 255, 0.42);
+      outline-offset: 2px;
+    }
+
+    /* All 10 physical perimeter LEDs (0..9) wrapping the horizontal left C-arc */
+    #sim-led-0 { left: 46%; bottom: 10px; margin-left: -8px; }
+    #sim-led-1 { left: 34%; bottom: 10px; margin-left: -8px; }
+    #sim-led-2 { left: 22%; bottom: 10px; margin-left: -8px; }
+    #sim-led-3 { left: 10%; bottom: 10px; margin-left: -8px; }
+    #sim-led-4 { left: 10px; top: 66%; margin-top: -8px; }
+    #sim-led-5 { left: 10px; top: 34%; margin-top: -8px; }
+    #sim-led-6 { left: 10%; top: 10px; margin-left: -8px; }
+    #sim-led-7 { left: 22%; top: 10px; margin-left: -8px; }
+    #sim-led-8 { left: 34%; top: 10px; margin-left: -8px; }
+    #sim-led-9 { left: 46%; top: 10px; margin-left: -8px; }
 
     .sim-screen-frame {
       position: relative;
@@ -517,20 +579,22 @@
 
       #sim-led-0,
       #sim-led-1,
-      #sim-led-2 {
+      #sim-led-2,
+      #sim-led-3 {
         bottom: 10px;
         margin-left: -6.5px;
       }
 
-      #sim-led-3,
-      #sim-led-4 {
+      #sim-led-4,
+      #sim-led-5 {
         left: 10px;
         margin-top: -6.5px;
       }
 
-      #sim-led-5,
       #sim-led-6,
-      #sim-led-7 {
+      #sim-led-7,
+      #sim-led-8,
+      #sim-led-9 {
         top: 10px;
         margin-left: -6.5px;
       }
@@ -598,6 +662,7 @@
         </div>
 
         <nav class="sim-header-nav" aria-label="Simulator navigation">
+          <button type="button" id="btn-toggle-webapp" class="btn btn-primary" aria-pressed="false" hidden>Side-by-Side Web App</button>
           <a href="./index.html" class="btn btn-secondary">Back to Companion Web App</a>
           <button type="button" id="btn-ctl-reboot" class="btn btn-ghost">Cold Reboot</button>
         </nav>
@@ -612,12 +677,14 @@
     </header>
 
     <main id="main-content" class="sim-main">
+      <div class="sim-workspace-grid">
       <section class="card sim-stage-card">
         <div class="sim-toolbar">
           <div class="sim-toolbar-group" role="group" aria-label="Display color rendering mode">
             <span class="sim-toolbar-label">Display:</span>
             <button type="button" id="btn-mode-eink" class="btn btn-chip" aria-pressed="true">Simulated E-Ink</button>
             <button type="button" id="btn-mode-rgb" class="btn btn-chip" aria-pressed="false">Raw 4-Color RGB</button>
+            <button type="button" id="btn-epd-delay" class="btn btn-chip" aria-pressed="false">Realistic E-Ink Delay (4s)</button>
           </div>
 
           <div class="sim-toolbar-group" role="group" aria-label="Sample guestbook count">
@@ -656,14 +723,16 @@
             <div class="sim-chassis-row">
               <div id="sim-badge-hardware" class="sim-badge-hardware">
                 <div class="sim-led-arc" aria-hidden="true">
-                  <span class="sim-led" id="sim-led-0"><span class="sim-led-num">0</span></span>
+                  <span class="sim-led" id="sim-led-0" data-corner="true"><span class="sim-led-num">0</span></span>
                   <span class="sim-led" id="sim-led-1"><span class="sim-led-num">1</span></span>
                   <span class="sim-led" id="sim-led-2"><span class="sim-led-num">2</span></span>
-                  <span class="sim-led" id="sim-led-3"><span class="sim-led-num">3</span></span>
+                  <span class="sim-led" id="sim-led-3" data-corner="true"><span class="sim-led-num">3</span></span>
                   <span class="sim-led" id="sim-led-4"><span class="sim-led-num">4</span></span>
                   <span class="sim-led" id="sim-led-5"><span class="sim-led-num">5</span></span>
-                  <span class="sim-led" id="sim-led-6"><span class="sim-led-num">6</span></span>
+                  <span class="sim-led" id="sim-led-6" data-corner="true"><span class="sim-led-num">6</span></span>
                   <span class="sim-led" id="sim-led-7"><span class="sim-led-num">7</span></span>
+                  <span class="sim-led" id="sim-led-8"><span class="sim-led-num">8</span></span>
+                  <span class="sim-led" id="sim-led-9" data-corner="true"><span class="sim-led-num">9</span></span>
                 </div>
 
                 <div class="sim-screen-frame">
@@ -693,7 +762,7 @@
             <div class="sim-bezel-footer">
               <div class="sim-silkscreen">
                 <span>ESPRUINO EPAPER BADGE * 800x480</span>
-                <span class="sim-silkscreen-sub">ESP32-C3 (2v29) * 8-LED C-Arc (Left Edge) * KX022 Accel</span>
+                <span class="sim-silkscreen-sub">ESP32-C3 (2v29) * 10-LED C-Arc (0..9 Left Edge) * KX022 Accel</span>
               </div>
             </div>
           </div>
@@ -701,6 +770,19 @@
 
         <p id="sim-status-banner" class="status-msg" role="status">Initializing real badge firmware and 11-entry sprite pack...</p>
       </section>
+
+      <section id="sim-webapp-panel" class="card sim-webapp-panel" aria-label="Side-by-side companion web app" hidden>
+        <div class="sim-webapp-head">
+          <h2>Companion Web App (Live Bridge)</h2>
+          <span class="meta-chip" id="sim-bridge-status">Waiting for app...</span>
+        </div>
+        <iframe
+          id="sim-webapp-frame"
+          class="sim-webapp-frame"
+          title="Project Fugu Companion Web App linked to Simulated Badge"
+        ></iframe>
+      </section>
+      </div>
 
       <div class="sim-panels-grid">
         <section class="card sim-panel-card">
@@ -729,6 +811,7 @@
             <button type="button" class="btn btn-chip" data-sim-screen="pair">2-Up Guestbook</button>
             <button type="button" class="btn btn-chip" data-sim-screen="leaderboard">Full Leaderboard</button>
             <button type="button" class="btn btn-chip" data-sim-screen="puff">Shake Puff</button>
+            <button type="button" class="btn btn-chip" data-sim-screen="swim">Reef Swim (Fugu)</button>
             <button type="button" class="btn btn-chip" data-sim-screen="sleep">Deep Sleep QR</button>
           </div>
           <p class="small-note">
@@ -779,7 +862,7 @@
     </main>
 
     <footer class="app-footer">
-      <p>Project Fugu Real-Firmware Simulator (800x480 4-Color E-Paper * Espruino Vector Font * 8-LED C-Arc * KX022)</p>
+      <p>Project Fugu Real-Firmware Simulator (800x480 4-Color E-Paper * Espruino Vector Font * 10-LED C-Arc * KX022)</p>
     </footer>
   </div>
 

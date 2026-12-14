@@ -19,14 +19,28 @@ import assert from "node:assert/strict";
 import {
   ALL_WORLDS,
   CELL_COUNT,
+  MEMORY_CORNERS,
+  MEMORY_CORNER_COLORS,
+  MEMORY_GAP_MS,
+  MEMORY_MISS_COLORS,
+  MEMORY_MISS_CREATURES,
+  MEMORY_STEP_MS,
+  MEMORY_SWIPE_PATHS,
+  MEMORY_SWIPE_STEP_MS,
   PEARL_GOAL,
   PUFFER_COUNT,
   DontPuffGame,
+  ReefMemoryGame,
   TicTacToeGame,
   clueForWorldCell,
   cluesArrayForWorld,
+  decodeMemoryStep,
+  encodeMemorySequence,
+  encodeMemoryStep,
   evaluateHumanSolvability,
   findHumanDeductions,
+  findNearestMemoryCorner,
+  isValidMemorySwipe,
   popcount32,
 } from "../js/games.js";
 
@@ -406,4 +420,161 @@ test("DontPuffGame awards partial credit on puffed dives and assigns per-dive ra
   assert.equal(provLoss.lossReason, "clicked_provable_puffer");
   assert.equal(provLoss.bestPearls, 1);
   assert.equal(provLoss.bestHolder, "Ada");
+});
+
+function rgbToHueDeg([r, g, b]) {
+  const rn = r / 255;
+  const gn = g / 255;
+  const bn = b / 255;
+  const max = Math.max(rn, gn, bn);
+  const min = Math.min(rn, gn, bn);
+  const d = max - min;
+  if (d === 0) return 0;
+  let h;
+  if (max === rn) h = ((gn - bn) / d) % 6;
+  else if (max === gn) h = (bn - rn) / d + 2;
+  else h = (rn - gn) / d + 4;
+  return Math.round(((h * 60) + 360) % 360);
+}
+
+test("ReefMemoryGame enforces corners 0/3/6/9, tap-only moves 1-2, adjacent swipes on 3+, palette hues, and red/orange miss blockers", () => {
+  assert.deepEqual(Array.from(MEMORY_CORNERS), [0, 3, 6, 9]);
+  assert.equal(isValidMemorySwipe(0, 3), true);
+  assert.equal(isValidMemorySwipe(3, 0), true);
+  assert.equal(isValidMemorySwipe(3, 6), true);
+  assert.equal(isValidMemorySwipe(6, 3), true);
+  assert.equal(isValidMemorySwipe(6, 9), true);
+  assert.equal(isValidMemorySwipe(9, 6), true);
+  assert.equal(isValidMemorySwipe(0, 9), false, "0->9 swipe must never be allowed");
+  assert.equal(isValidMemorySwipe(9, 0), false, "9->0 swipe must never be allowed");
+  assert.equal(isValidMemorySwipe(0, 6), false, "diagonal 0->6 swipe must never be allowed");
+  assert.equal(isValidMemorySwipe(3, 9), false, "diagonal 3->9 swipe must never be allowed");
+
+  // Corner colors must stay in blue/green/purple/green-yellow range (no pure yellow <=65deg, orange, or red).
+  for (const c of MEMORY_CORNERS) {
+    const col = MEMORY_CORNER_COLORS[c];
+    const hue = rgbToHueDeg(col.rgb);
+    assert.ok(
+      hue >= 74 && hue <= 290,
+      `Corner ${c} (${col.hex}) hue ${hue}deg must stay in green-yellow/green/cyan/blue/purple band`
+    );
+  }
+  assert.equal(MEMORY_CORNER_COLORS[9].hex, "#afee1a");
+  assert.equal(MEMORY_STEP_MS, 500);
+  assert.equal(MEMORY_SWIPE_STEP_MS, 750);
+  assert.equal(MEMORY_GAP_MS, 500);
+  // Miss colors must be strictly red or orange variants (hue <= 36deg or >= 345deg).
+  for (const mc of MEMORY_MISS_COLORS) {
+    const hue = rgbToHueDeg(mc.rgb);
+    assert.ok(
+      hue <= 36 || hue >= 345,
+      `Miss color ${mc.name} (${mc.hex}) hue ${hue}deg must be red or orange`
+    );
+  }
+  assert.deepEqual(Array.from(MEMORY_MISS_CREATURES), ["starfish", "jellyfish", "octopus"]);
+
+  // Round-trip 1-char wire encoding across all 4 taps and 6 adjacent swipes.
+  const allValidMoves = [
+    ...MEMORY_CORNERS.map((c) => ({ type: "tap", from: c, to: c })),
+    ...Object.values(MEMORY_SWIPE_PATHS).map((p) => ({ type: "swipe", from: p.from, to: p.to })),
+  ];
+  const encodedAll = encodeMemorySequence(allValidMoves);
+  assert.equal(encodedAll.length, 10);
+  allValidMoves.forEach((m, i) => {
+    const ch = encodeMemoryStep(m);
+    assert.equal(ch.length, 1);
+    const dec = decodeMemoryStep(ch);
+    assert.equal(dec.type, m.type);
+    assert.equal(dec.from, m.from);
+    assert.equal(dec.to, m.to);
+    assert.equal(encodedAll[i], ch);
+  });
+  assert.throws(() => encodeMemoryStep({ type: "swipe", from: 0, to: 9 }), RangeError);
+  assert.throws(() => encodeMemoryStep({ type: "swipe", from: 9, to: 0 }), RangeError);
+
+  // Moves 1 and 2 are always single-corner taps; move 3+ mixes taps and valid swipes while preserving prefix.
+  const rng = makeSeededRng(20261212);
+  let sawSwipeOnMove3Plus = false;
+  let sawTapOnMove3Plus = false;
+  const seenCreatures = new Set();
+  const seenMissColors = new Set();
+
+  for (let trial = 0; trial < 40; trial++) {
+    const g = new ReefMemoryGame({ rng });
+    const s1 = g.start();
+    assert.equal(s1.round, 1);
+    assert.equal(s1.sequence.length, 1);
+    assert.equal(s1.sequence[0].type, "tap");
+    assert.equal(s1.status, "showing");
+
+    // Prefix preserved across rounds 1 -> 2 -> 3 -> 4 -> 5.
+    const prefix1 = s1.sequence.map((x) => ({ ...x }));
+    g.markReadyForInput();
+    const ok1 = g.submitInput(s1.sequence[0]);
+    assert.equal(ok1.result, "round_clear");
+    assert.equal(ok1.snapshot.score, 1);
+
+    const s2 = g.nextRound();
+    assert.equal(s2.round, 2);
+    assert.deepEqual(s2.sequence.slice(0, 1), prefix1);
+    assert.equal(s2.sequence[1].type, "tap", "Move 2 must always be a single-corner tap");
+
+    g.markReadyForInput();
+    // Invalid 0->9 swipe must be rejected without ending the game.
+    const badSwipe = g.submitInput({ type: "swipe", from: 0, to: 9 });
+    assert.equal(badSwipe.accepted, false);
+    assert.equal(badSwipe.result, "invalid");
+    assert.equal(g.status, "awaiting_input");
+
+    assert.equal(g.submitInput(s2.sequence[0]).result, "step_ok");
+    assert.equal(g.submitInput(s2.sequence[1]).result, "round_clear");
+
+    const s3 = g.nextRound();
+    assert.equal(s3.round, 3);
+    assert.deepEqual(s3.sequence.slice(0, 2), s2.sequence);
+    if (s3.sequence[2].type === "swipe") {
+      sawSwipeOnMove3Plus = true;
+      assert.equal(isValidMemorySwipe(s3.sequence[2].from, s3.sequence[2].to), true);
+    } else {
+      sawTapOnMove3Plus = true;
+    }
+
+    const enc = g.encodeForBadge();
+    assert.equal(enc.steps, 3);
+    assert.equal(enc.s.length, 3);
+    const expectedDurationMs = s3.sequence.reduce(
+      (sum, step) => sum + (step.type === "swipe" ? MEMORY_SWIPE_STEP_MS : MEMORY_STEP_MS) + MEMORY_GAP_MS,
+      0
+    );
+    assert.equal(enc.durationMs, expectedDurationMs);
+
+    // Trigger a miss and verify randomized red/orange color + blocking sea creature.
+    g.markReadyForInput();
+    const wrongCorner = MEMORY_CORNERS.find((c) => c !== s3.sequence[0].from);
+    const miss = g.submitInput({ type: "tap", from: wrongCorner, to: wrongCorner });
+    assert.equal(miss.accepted, true);
+    assert.equal(miss.result, "miss");
+    assert.equal(g.status, "missed");
+    seenCreatures.add(miss.missCreature);
+    seenMissColors.add(miss.missColor.hex);
+  }
+  assert.equal(sawSwipeOnMove3Plus, true, "Move 3+ must generate adjacent swipes");
+  assert.equal(sawTapOnMove3Plus, true, "Move 3+ must still mix in corner taps");
+  assert.equal(seenCreatures.size, 3, "Misses must sample all 3 blocking sea creatures");
+  assert.ok(seenMissColors.size >= 3, "Misses must sample multiple red/orange variants");
+
+  // Nearest-corner snapping covers all areas between corners and extends generously near Fugu.
+  assert.equal(findNearestMemoryCorner(344, 413), 0);
+  assert.equal(findNearestMemoryCorner(88, 413), 3);
+  assert.equal(findNearestMemoryCorner(88, 67), 6);
+  assert.equal(findNearestMemoryCorner(344, 67), 9);
+  assert.equal(findNearestMemoryCorner(200, 67), 6, "Between 6 and 9 (closer to 6) must snap to 6");
+  assert.equal(findNearestMemoryCorner(230, 67), 9, "Between 6 and 9 (closer to 9) must snap to 9");
+  assert.equal(findNearestMemoryCorner(88, 220), 6, "Between 6 and 3 (closer to 6) must snap to 6");
+  assert.equal(findNearestMemoryCorner(88, 260), 3, "Between 6 and 3 (closer to 3) must snap to 3");
+  assert.equal(findNearestMemoryCorner(210, 230), 6, "Center-top-left quadrant snaps to 6");
+  assert.equal(findNearestMemoryCorner(225, 250), 0, "Center-bottom-right quadrant snaps to 0");
+  assert.equal(findNearestMemoryCorner(510, 140), 9, "Near Fugu upper side must snap to top-right orb (9)");
+  assert.equal(findNearestMemoryCorner(510, 340), 0, "Near Fugu lower side must snap to bottom-right orb (0)");
+  assert.equal(findNearestMemoryCorner(700, 240), null, "Far right past Fugu tail stays outside snap zone");
 });

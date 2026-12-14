@@ -77,6 +77,7 @@
       <a href="#guestbook" data-route="guestbook" class="nav-tab">Guestbook</a>
       <a href="#tictactoe" data-route="tictactoe" class="nav-tab">Tic Tac Toe</a>
       <a href="#dont-puff" data-route="dont-puff" class="nav-tab">Don't Puff!</a>
+      <a href="#memory" data-route="memory" class="nav-tab">Reef Memory</a>
       <a href="#install" data-route="install" class="nav-tab">Setup Badge</a>
     </nav>
 
@@ -130,7 +131,13 @@
           </article>
 
           <article class="card feature-card">
-            <h2>4. Provision Blank Badge</h2>
+            <h2>4. Reef Memory</h2>
+            <p>Watch glowing patterns flash on the badge's 10 perimeter LEDs, then tap or swipe matching reef food lights to feed Fugu.</p>
+            <a href="#memory" class="btn btn-secondary">Play Reef Memory</a>
+          </article>
+
+          <article class="card feature-card">
+            <h2>5. Provision Blank Badge</h2>
             <p>Badge owner? Flash the standalone firmware and 11-entry FGSP sprite pack onto a factory Espruino ePaper Badge straight from this page.</p>
             <a href="#install" class="btn btn-secondary">Setup Badge</a>
           </article>
@@ -148,7 +155,6 @@
             <button type="button" class="btn btn-chip" data-screen="pair">Show 2 Random Guests</button>
             <button type="button" class="btn btn-chip" data-screen="puff">Shake-to-Puff!</button>
             <button type="button" class="btn btn-chip" data-screen="sleep">Show Sleep QR</button>
-            <a href="./simulator.html" class="btn btn-ghost btn-chip">Open Offline Simulator</a>
           </div>
           <p class="small-note">
             Press rear <code>BTN2</code> (<code>D2</code>) on the badge for the guaranteed App QR code screen and 20-minute Bluetooth wake as <strong>Espruino Badge</strong>. Short-press front <code>BTN1</code> (<code>D3</code>) to cycle 2-up Guestbook pairs, or hold <code>BTN1</code> for 1s+ to open the Game Leaderboard (distinct Gold/Coral flash). On iPhone or iPad, open this page in <a href="https://apps.apple.com/us/app/bluefy-web-ble-browser/id1492822055" target="_blank" rel="noopener noreferrer" class="inline-link">Bluefy on iOS</a> for Web Bluetooth.
@@ -345,6 +351,92 @@
         </div>
       </section>
 
+      <section id="view-memory" class="route-view" data-view="memory" hidden>
+        <div class="card game-card mem-card">
+          <div class="section-head">
+            <h1>Reef Memory</h1>
+            <span class="meta-chip" id="mem-score-chip">Round 0 * Best 0</span>
+          </div>
+
+          <p class="mem-intro">
+            We're going to play a memory game! Watch the LEDs blink on the badge, then tap or swipe the matching glowing reef food on this screen. Moves 1 and 2 are corner taps; move 3 onward mixes taps and swipes along the left edge.
+          </p>
+
+          <div class="mem-toolbar" role="group" aria-label="Reef Memory controls">
+            <button type="button" id="btn-mem-start" class="btn btn-primary btn-lg">Start Game</button>
+          </div>
+
+          <p id="mem-status" class="game-banner" role="status" aria-live="polite">
+            Press Start Game when ready! Watch the badge LEDs, then repeat the pattern below.
+          </p>
+
+          <div id="mem-stage" class="mem-stage" data-phase="idle" aria-label="Reef Memory interactive horizontal stage">
+            <svg id="mem-tracks-svg" class="mem-tracks-svg" viewBox="0 0 800 480" preserveAspectRatio="none" aria-hidden="true">
+              <defs>
+                <linearGradient id="mem-swipe-grad" gradientUnits="userSpaceOnUse" x1="344" y1="413" x2="88" y2="413">
+                  <stop id="mem-grad-start" offset="0%" stop-color="#00c3ff"/>
+                  <stop id="mem-grad-end" offset="100%" stop-color="#9b55ff"/>
+                </linearGradient>
+              </defs>
+              <line class="mem-track-line" data-seg="0-3" x1="344" y1="413" x2="88" y2="413"/>
+              <line class="mem-track-line" data-seg="3-6" x1="88" y1="413" x2="88" y2="67"/>
+              <line class="mem-track-line" data-seg="6-9" x1="88" y1="67" x2="344" y2="67"/>
+              <line id="mem-swipe-trail" class="mem-swipe-trail" x1="344" y1="413" x2="88" y2="413" stroke="url(#mem-swipe-grad)"/>
+            </svg>
+
+            <div class="mem-corners" role="group" aria-label="Reef food light corners">
+              <button type="button" class="mem-corner-btn" id="mem-corner-0" data-corner="0" aria-label="Bottom-right cyan reef food light">
+                <span class="mem-orb-glow" aria-hidden="true"></span>
+              </button>
+              <button type="button" class="mem-corner-btn" id="mem-corner-3" data-corner="3" aria-label="Bottom-left violet reef food light">
+                <span class="mem-orb-glow" aria-hidden="true"></span>
+              </button>
+              <button type="button" class="mem-corner-btn" id="mem-corner-6" data-corner="6" aria-label="Top-left emerald reef food light">
+                <span class="mem-orb-glow" aria-hidden="true"></span>
+              </button>
+              <button type="button" class="mem-corner-btn" id="mem-corner-9" data-corner="9" aria-label="Top-right chartreuse reef food light">
+                <span class="mem-orb-glow" aria-hidden="true"></span>
+              </button>
+            </div>
+
+            <div id="mem-fx-layer" class="mem-fx-layer" aria-hidden="true"></div>
+            <div id="mem-blocker-wrap" class="mem-blocker-wrap" aria-hidden="true" hidden></div>
+            <div id="mem-fugu-wrap" class="mem-fugu-wrap" aria-hidden="true">
+              <div id="mem-fugu-avatar" class="mem-fugu-avatar"></div>
+            </div>
+            <div id="mem-look-overlay" class="mem-look-overlay" aria-hidden="true" hidden>
+              <div class="mem-look-callout">
+                <span class="mem-look-title">Look at the badge!</span>
+                <span id="mem-look-sub" class="mem-look-sub">Watch the LEDs blink...</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="mem-kbd-swipes" role="group" aria-label="Accessible directional swipe buttons">
+            <span class="mem-kbd-label">Swipes:</span>
+            <span class="mem-swipe-pair" role="group" aria-label="Bottom swipes">
+              <span class="mem-pair-label">Bottom</span>
+              <button type="button" class="btn btn-ghost btn-chip mem-swipe-btn" data-swipe-from="0" data-swipe-to="3" aria-label="Bottom swipe from cyan to violet"><span class="mem-dot" style="--dot:#00c3ff" aria-hidden="true"></span>to<span class="mem-dot" style="--dot:#9b55ff" aria-hidden="true"></span></button>
+              <button type="button" class="btn btn-ghost btn-chip mem-swipe-btn" data-swipe-from="3" data-swipe-to="0" aria-label="Bottom swipe from violet to cyan"><span class="mem-dot" style="--dot:#9b55ff" aria-hidden="true"></span>to<span class="mem-dot" style="--dot:#00c3ff" aria-hidden="true"></span></button>
+            </span>
+            <span class="mem-swipe-pair" role="group" aria-label="Left swipes">
+              <span class="mem-pair-label">Left</span>
+              <button type="button" class="btn btn-ghost btn-chip mem-swipe-btn" data-swipe-from="3" data-swipe-to="6" aria-label="Left swipe up from violet to emerald"><span class="mem-dot" style="--dot:#9b55ff" aria-hidden="true"></span>to<span class="mem-dot" style="--dot:#19e68c" aria-hidden="true"></span></button>
+              <button type="button" class="btn btn-ghost btn-chip mem-swipe-btn" data-swipe-from="6" data-swipe-to="3" aria-label="Left swipe down from emerald to violet"><span class="mem-dot" style="--dot:#19e68c" aria-hidden="true"></span>to<span class="mem-dot" style="--dot:#9b55ff" aria-hidden="true"></span></button>
+            </span>
+            <span class="mem-swipe-pair" role="group" aria-label="Top swipes">
+              <span class="mem-pair-label">Top</span>
+              <button type="button" class="btn btn-ghost btn-chip mem-swipe-btn" data-swipe-from="6" data-swipe-to="9" aria-label="Top swipe from emerald to chartreuse"><span class="mem-dot" style="--dot:#19e68c" aria-hidden="true"></span>to<span class="mem-dot" style="--dot:#afee1a" aria-hidden="true"></span></button>
+              <button type="button" class="btn btn-ghost btn-chip mem-swipe-btn" data-swipe-from="9" data-swipe-to="6" aria-label="Top swipe from chartreuse to emerald"><span class="mem-dot" style="--dot:#afee1a" aria-hidden="true"></span>to<span class="mem-dot" style="--dot:#19e68c" aria-hidden="true"></span></button>
+            </span>
+          </div>
+
+          <p id="mem-mode-note" class="small-note">
+            Standalone preview mode: no badge connected, so the pattern flashes on this stage. Connect a badge above to watch the physical badge LEDs instead.
+          </p>
+        </div>
+      </section>
+
       <section id="view-install" class="route-view" data-view="install" hidden>
         <div class="card">
           <div class="section-head">
@@ -391,6 +483,7 @@
                 <span>Setup Badge</span>
               </button>
               <button type="button" id="btn-install-hello" class="btn btn-secondary" aria-describedby="install-test-desc">Test Display (Basic Page)</button>
+              <a href="./simulator.html" id="install-sim-link" class="btn btn-ghost">Open Badge Simulator</a>
             </div>
             <p id="install-test-desc" class="small-note"><strong>Test Display (Basic Page)</strong> sends a quick 4-color test card to confirm the screen and firmware work without installing or overwriting the Fugu app.</p>
 

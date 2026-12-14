@@ -11088,7 +11088,7 @@ test("Build v6: zero-eval boot0Factory/bootFactory (including coldBoot) and pars
   assert.throws(() => parseEspruinoJson("{badIdent: unquotedVal}"), SyntaxError);
 });
 
-test("Build v6: simulator.html aligns 8-LED C-arc to left short edge (desktop & <=640px) and places BTN1 + USB-C at top center", () => {
+test("Build v6: simulator.html aligns 10-LED C-arc (0..9) to left short edge (desktop & <=640px), places BTN1 + USB-C at top center, and secures split-pane iframe", () => {
   const simHtml = fs.readFileSync(path.join(ROOT, "simulator.html"), "utf8");
   const simJs = fs.readFileSync(path.join(ROOT, "js/simulator.js"), "utf8");
 
@@ -11101,22 +11101,28 @@ test("Build v6: simulator.html aligns 8-LED C-arc to left short edge (desktop & 
   assert.equal(/8-sprite pack/.test(simHtml + simJs), false, "Stale 8-sprite pack copy must be removed");
   assert.match(simJs, /bundled\.boot0Factory/);
   assert.match(simJs, /bundled\.bootFactory/);
+  assert.match(simJs, /new Float32Array\(30\)/, "Simulator LED buffers must hold all 10 physical LEDs (30 floats)");
+  assert.match(simHtml, /id="sim-webapp-frame"/);
+  assert.equal(/<iframe[^>]*id="sim-webapp-frame"[^>]*\bsrc\s*=/i.test(simHtml), false, "Simulator iframe must omit static src so standalone bundle makes zero broken requests");
+  assert.match(simJs, /ev\.origin !== window\.location\.origin \|\| ev\.origin === "null" \|\| ev\.source !== frame\.contentWindow/);
 
-  // Desktop CSS: 8-LED C-arc wrapping left short edge (0..2 bottom-left, 3..4 left edge, 5..7 top-left).
-  assert.match(simHtml, /#sim-led-0\s*\{\s*left:\s*44%;\s*bottom:\s*10px;/);
-  assert.match(simHtml, /#sim-led-1\s*\{\s*left:\s*30%;\s*bottom:\s*10px;/);
-  assert.match(simHtml, /#sim-led-2\s*\{\s*left:\s*16%;\s*bottom:\s*10px;/);
-  assert.match(simHtml, /#sim-led-3\s*\{\s*left:\s*10px;\s*top:\s*66%;/);
-  assert.match(simHtml, /#sim-led-4\s*\{\s*left:\s*10px;\s*top:\s*34%;/);
-  assert.match(simHtml, /#sim-led-5\s*\{\s*left:\s*16%;\s*top:\s*10px;/);
-  assert.match(simHtml, /#sim-led-6\s*\{\s*left:\s*30%;\s*top:\s*10px;/);
-  assert.match(simHtml, /#sim-led-7\s*\{\s*left:\s*44%;\s*top:\s*10px;/);
+  // Desktop CSS: all 10 physical LEDs wrapping left short edge (0..3 bottom-left, 4..5 left edge, 6..9 top-left).
+  assert.match(simHtml, /#sim-led-0\s*\{\s*left:\s*46%;\s*bottom:\s*10px;/);
+  assert.match(simHtml, /#sim-led-1\s*\{\s*left:\s*34%;\s*bottom:\s*10px;/);
+  assert.match(simHtml, /#sim-led-2\s*\{\s*left:\s*22%;\s*bottom:\s*10px;/);
+  assert.match(simHtml, /#sim-led-3\s*\{\s*left:\s*10%;\s*bottom:\s*10px;/);
+  assert.match(simHtml, /#sim-led-4\s*\{\s*left:\s*10px;\s*top:\s*66%;/);
+  assert.match(simHtml, /#sim-led-5\s*\{\s*left:\s*10px;\s*top:\s*34%;/);
+  assert.match(simHtml, /#sim-led-6\s*\{\s*left:\s*10%;\s*top:\s*10px;/);
+  assert.match(simHtml, /#sim-led-7\s*\{\s*left:\s*22%;\s*top:\s*10px;/);
+  assert.match(simHtml, /#sim-led-8\s*\{\s*left:\s*34%;\s*top:\s*10px;/);
+  assert.match(simHtml, /#sim-led-9\s*\{\s*left:\s*46%;\s*top:\s*10px;/);
 
-  // Responsive @container (max-width: 640px) preserves left-edge LED arc and moves BTN2 to bottom.
+  // Responsive @container (max-width: 640px) preserves all 10 left-edge LEDs and moves BTN2 to bottom.
   const narrowBlock = simHtml.slice(simHtml.indexOf("@container (max-width: 640px)"));
-  assert.match(narrowBlock, /#sim-led-0,\s*#sim-led-1,\s*#sim-led-2\s*\{[^}]*bottom:\s*10px;/);
-  assert.match(narrowBlock, /#sim-led-3,\s*#sim-led-4\s*\{[^}]*left:\s*10px;/);
-  assert.match(narrowBlock, /#sim-led-5,\s*#sim-led-6,\s*#sim-led-7\s*\{[^}]*top:\s*10px;/);
+  assert.match(narrowBlock, /#sim-led-0,\s*#sim-led-1,\s*#sim-led-2,\s*#sim-led-3\s*\{[^}]*bottom:\s*10px;/);
+  assert.match(narrowBlock, /#sim-led-4,\s*#sim-led-5\s*\{[^}]*left:\s*10px;/);
+  assert.match(narrowBlock, /#sim-led-6,\s*#sim-led-7,\s*#sim-led-8,\s*#sim-led-9\s*\{[^}]*top:\s*10px;/);
   assert.match(narrowBlock, /\.sim-hw-btn2\s*\{[^}]*bottom:\s*0;/);
 });
 
@@ -14233,12 +14239,544 @@ test("Regression: async loadBadgePhotoCacheFromDb prunes stale slots against arr
   appState.transport = null;
 });
 
+test("Reef Memory firmware: swim screen with ifChanged/keepLeds, slice-deferred mem_seq during 4s epdUpdate, color-shifting swipes, mem_done event, and Cold Reboot D0 recovery", async (t) => {
+  const sprites = Array.from({ length: 11 }, (_, k) => ({
+    width: k >= 3 && k <= 7 ? 176 : SPRITE_SIZE,
+    height: k >= 3 && k <= 7 ? 176 : SPRITE_SIZE,
+    indices: new Uint8Array((k >= 3 && k <= 7 ? 176 : SPRITE_SIZE) ** 2).fill(k >= 8 ? 1 : 2),
+  }));
+  const spritesPack = buildSpritesPack(sprites);
 
+  // 1. Test on generic ESP32C3 + .boot0 polyfill with 4000ms realistic epdUpdate delay!
+  const ledHistory = [];
+  const mock = createMockBadgeRuntime({
+    boot0Code: POLYFILL_CODE,
+    bootCode: BOOT_CODE,
+    firmwareVersion: "2v29",
+    boardName: "ESP32C3_IDF4",
+    omitNativeBadge: true,
+    useFakeTimers: true,
+    autoStart: false,
+    slicedRendering: true,
+    enableDirect2bpp: true,
+    noEchoNoise: true,
+    epdUpdateDelayMs: 4000,
+    onLedWrite: (arr, on) => {
+      ledHistory.push({ at: mock.sandbox.Date.now(), on, arr: new Uint8Array(arr) });
+    },
+  });
+  t.after(() => mock.destroy());
+  mock.storage.write("fugu_sprites.bin", spritesPack);
+  const transport = createBadgeTransport({ customConnection: mock.connection });
+  const frames = [];
+  transport.onEvent((ev) => {
+    if (ev.type === "frame") frames.push(ev.data);
+  });
 
+  // Start firmware and finish initial boot render.
+  mock.sandbox.FUGU.start();
+  await mock.advanceTimeAsync(6000);
+  const rendersAfterBoot = mock.log.renders.length;
+  assert.ok(rendersAfterBoot >= 1, "Initial boot render must complete");
 
+  // Request swim screen with keepLeds:1 and ifChanged:1 -> starts epdInit/slices.
+  ledHistory.length = 0;
+  const posePromise = transport.rpc("set_pose", { screen: "swim", keepLeds: 1, ifChanged: 1 });
+  await mock.flushMicrotasks();
+  const poseRes = await posePromise;
+  assert.equal(poseRes.ok, true);
+  assert.equal(poseRes.screen, "swim");
+  assert.equal(poseRes.skipped, undefined);
 
+  // Immediately send compact FUGU.fx("mem_seq") while epdInit/slices are active -> runs IMMEDIATELY (zero 7s delay!)
+  // pausing .boot0 slices cleanly via __FUGU_UPLOADING__ while LEDs flash, then resuming slices + epdUpdate!
+  const fxPromise = transport.sendLedFx("mem_seq", { s: "0a", seq: 7 });
+  await mock.flushMicrotasks();
+  await fxPromise;
+  assert.equal(mock.sandbox.__FUGU_UPLOADING__, 1, "mem_seq must pause .boot0 slices cleanly while LEDs flash");
+  assert.equal(mock.sandbox.FUGU._status().ledActive, true, "mem_seq must start flashing immediately without waiting 7s for slices");
 
+  // Corner 0 (Cyan) must light immediately on physical LED 0!
+  const corner0Lit = ledHistory.find((h) => h.on && h.arr[2] > 150 && h.arr[0] > 120 && h.arr[1] < 20);
+  assert.ok(corner0Lit, "Corner 0 (Cyan) must light immediately on physical LED 0");
 
+  // Firing NRF disconnect (abortUpload with up === null) while mem_seq is active must NOT unpause slices!
+  const seqStartMs = corner0Lit.at;
+  mock.sandbox.NRF.disconnect();
+  assert.equal(mock.sandbox.__FUGU_UPLOADING__, 1, "abortUpload with up===null must not clear __FUGU_UPLOADING__ during active mem_seq");
 
+  // Advance 2100ms: tap (1000ms) + 750ms swipe + 350ms of 500ms gap -> mem_done must NOT fire early!
+  await mock.advanceTimeAsync(2100);
+  assert.equal(frames.some((f) => f && f.ev === "mem_done" && f.seq === 7), false, "750ms swipe step must not complete early at 2100ms");
 
+  // Advance another 250ms (2350ms total > 1000 + 1250 = 2250ms) -> mem_done fires!
+  await mock.advanceTimeAsync(250);
+  const doneFrame = frames.find((f) => f && f.ev === "mem_done" && f.seq === 7);
+  assert.ok(doneFrame, "Firmware must emit non-colliding { ev: 'mem_done', seq: 7 }");
+  assert.equal(doneFrame.id, undefined, "mem_done event frame must not include an RPC id field");
+  assert.equal(mock.sandbox.__FUGU_UPLOADING__, undefined, "mem_seq completion must clear __FUGU_UPLOADING__ so slices resume");
 
+  // Verify strict 2-LED crossfade invariant during the 750ms 0->3 swipe (seqStartMs + 1000 .. seqStartMs + 1750):
+  const litLeds = (arr) => {
+    const out = [];
+    for (let li = 0; li < 10; li++) {
+      if (arr[li * 3] > 0 || arr[li * 3 + 1] > 0 || arr[li * 3 + 2] > 0) out.push(li);
+    }
+    return out;
+  };
+  const swipeSamples = ledHistory.filter(
+    (h) => h.on && h.at >= seqStartMs + 1000 && h.at < seqStartMs + 1750
+  );
+  assert.ok(swipeSamples.length >= 18, `Expected dense 30ms crossfade samples across 750ms swipe, got ${swipeSamples.length}`);
+  for (const sample of swipeSamples) {
+    const lit = litLeds(sample.arr);
+    assert.ok(lit.length >= 1 && lit.length <= 2, `Swipe crossfade must light at most 2 LEDs simultaneously, got [${lit.join(",")}] at +${sample.at - seqStartMs - 1000}ms`);
+    if (lit.length === 2) {
+      assert.equal(Math.abs(lit[1] - lit[0]), 1, `Simultaneously lit swipe LEDs must be adjacent, got [${lit.join(",")}]`);
+    }
+  }
+  const soloStart = swipeSamples.find((h) => h.at - (seqStartMs + 1000) <= 55);
+  assert.deepEqual(litLeds(soloStart.arr), [0], "Swipe must begin with ONLY start LED 0 illuminated");
+  const cross01 = swipeSamples.find((h) => {
+    const lit = litLeds(h.arr);
+    return lit.length === 2 && lit[0] === 0 && lit[1] === 1;
+  });
+  const cross12 = swipeSamples.find((h) => {
+    const lit = litLeds(h.arr);
+    return lit.length === 2 && lit[0] === 1 && lit[1] === 2;
+  });
+  const cross23 = swipeSamples.find((h) => {
+    const lit = litLeds(h.arr);
+    return lit.length === 2 && lit[0] === 2 && lit[1] === 3;
+  });
+  assert.ok(cross01 && cross12 && cross23, "0->3 swipe must crossfade smoothly through adjacent pairs (0,1), (1,2), and (2,3)");
+  const soloEnd = swipeSamples.find((h) => h.at - (seqStartMs + 1000) >= 690);
+  assert.ok(soloEnd, "Swipe must sample the final solo hold window (>= 690ms)");
+  assert.deepEqual(litLeds(soloEnd.arr), [3], "Swipe must end with ONLY destination LED 3 illuminated (LED 2 fully faded out)");
+
+  // Verify intermediate LEDs 1 and 2 carry shifted Cyan->Violet colors and LED 3 is Violet.
+  const led1Lit = swipeSamples.some((h) => h.arr[3 + 1] > 15 && h.arr[3 + 2] > 80);
+  const led2Lit = swipeSamples.some((h) => h.arr[6 + 1] > 40 && h.arr[6 + 2] > 80);
+  const led3Violet = swipeSamples.some((h) => h.arr[9 + 1] > 70 && h.arr[9 + 2] > 120);
+  assert.ok(led1Lit && led2Lit && led3Violet, "0->3 swipe must shift colors smoothly from Cyan toward Violet across LEDs 0..3");
+
+  // Verify finishLedCue('mem_seq') did NOT hijack back into cyan render LEDs while swim render is still active!
+  const lastLedAfterDone = ledHistory[ledHistory.length - 1];
+  assert.equal(lastLedAfterDone.on, false, "finishLedCue('mem_seq') must leave LEDs OFF while keepLeds:1 render is active");
+
+  // Slices now resume and enter the 4000ms epdUpdate window while a second mem_seq plays concurrently during epdUpdate!
+  await mock.advanceTimeAsync(1100);
+  assert.equal(mock.sandbox.D0.read(), 0, "D0 BUSY pin must be held LOW during 4s epdUpdate");
+  assert.equal(mock.sandbox.FUGU._status().renderBusy, true, "renderBusy must remain true during 4s epdUpdate");
+  await transport.sendLedFx("mem_seq", { s: "9", seq: 8 });
+  await mock.advanceTimeAsync(1100);
+  assert.ok(frames.some((f) => f && f.ev === "mem_done" && f.seq === 8), "Round 2 mem_seq must complete live during 4s epdUpdate");
+  assert.equal(mock.sandbox.FUGU._status().renderBusy, true, "4s epdUpdate must still be running after round 2 mem_done");
+
+  // Complete remaining 4s epdUpdate and verify large 4x left-facing Fugu drew on swim screen.
+  await mock.advanceTimeAsync(3500);
+  assert.equal(mock.sandbox.FUGU._status().renderBusy, false);
+  assert.equal(mock.sandbox.FUGU._status().lastRender.screen, "swim");
+  assert.equal(mock.log.renders.length, rendersAfterBoot + 1);
+
+  // Calling set_pose swim with ifChanged:1 again must SKIP redrawing e-ink without leaking rKeep while idle!
+  const skipRes = await transport.rpc("set_pose", { screen: "swim", keepLeds: 1, ifChanged: 1 });
+  assert.equal(skipRes.ok, true);
+  assert.equal(skipRes.skipped, 1, "ifChanged:1 must skip redundant e-ink redraw when already on swim");
+  assert.equal(mock.log.renders.length, rendersAfterBoot + 1);
+
+  // Playing connect flashes all 10 physical LEDs 0..9 crisp white for 0.2s in ONE static write (no 60ms interval spam).
+  ledHistory.length = 0;
+  mock.sandbox.FUGU.fx("connect", { duration: 200 });
+  assert.equal(mock.sandbox.FUGU._status().ledActive, true);
+  const whiteSample = ledHistory.find((h) => {
+    if (!h.on || h.arr.length < 30) return false;
+    for (let li = 0; li < 10; li++) {
+      const g = h.arr[li * 3], r = h.arr[li * 3 + 1], b = h.arr[li * 3 + 2];
+      if (!(r >= 160 && r === g && g === b)) return false;
+    }
+    return true;
+  });
+  assert.ok(whiteSample, "connect LED fx must flash all 10 physical LEDs 0..9 crisp white");
+  await mock.advanceTimeAsync(240);
+  assert.equal(mock.sandbox.FUGU._status().ledActive, false, "connect white flash must turn off cleanly after 0.2s");
+  assert.equal(
+    ledHistory.filter((h) => h.on).length,
+    1,
+    "connect static white flash must write LEDs once without redundant 60ms interval ticks"
+  );
+
+  // Playing mem_tap swipe ("a") uses 750ms strict 2-LED crossfade, pauses slices via syncSlicePause, and restores cleanly.
+  ledHistory.length = 0;
+  mock.sandbox.FUGU.fx("mem_tap", { s: "a" });
+  assert.equal(mock.sandbox.__FUGU_UPLOADING__, 1, "mem_tap must pause slices via syncSlicePause");
+  await mock.advanceTimeAsync(780);
+  assert.equal(mock.sandbox.FUGU._status().ledActive, false, "mem_tap swipe must finish after 750ms");
+  assert.equal(mock.sandbox.__FUGU_UPLOADING__, undefined, "mem_tap completion must clear __FUGU_UPLOADING__");
+  const tapSwSamples = ledHistory.filter((h) => h.on);
+  assert.ok(tapSwSamples.length >= 18, `mem_tap swipe must run at 30ms ticks over 750ms, got ${tapSwSamples.length} frames`);
+  assert.ok(
+    tapSwSamples.every((h) => {
+      const lit = litLeds(h.arr);
+      return lit.length >= 1 && lit.length <= 2 && (lit.length < 2 || Math.abs(lit[1] - lit[0]) === 1);
+    }),
+    "mem_tap swipe must preserve strict 2-LED adjacent crossfade invariant"
+  );
+
+  // Playing mem_err flashes all 10 physical LEDs 0..9 in random red/orange without touching e-ink.
+  ledHistory.length = 0;
+  const errRes = await transport.rpc("led_fx", { kind: "mem_err", r: 255, g: 77, b: 26 });
+  assert.equal(errRes.ok, true);
+  await mock.advanceTimeAsync(150);
+  const errSample = ledHistory.find((h) => h.on && h.arr[1] > 80 && h.arr[28] > 80);
+  assert.ok(errSample, "mem_err must flash all 10 physical LEDs (including LED 0 and LED 9) in red/orange");
+  assert.equal(mock.log.renders.length, rendersAfterBoot + 1, "mem_err must never trigger an e-ink redraw");
+
+  // Starting a normal idle render right after the skipped ifChanged+keepLeds call must still drive render LEDs cleanly!
+  ledHistory.length = 0;
+  await transport.rpc("set_pose", { screen: "idle", stage: 0 });
+  assert.equal(mock.sandbox.FUGU._status().ledActive, true, "Idle ifChanged+keepLeds skip must not leak rKeep onto subsequent renders");
+  await mock.advanceTimeAsync(1100);
+  assert.equal(mock.sandbox.D0.read(), 0, "D0 must be LOW mid-epdUpdate before Cold Reboot");
+  mock.coldBoot();
+  assert.equal(mock.sandbox.D0.read(), 1, "coldBoot() mid-epdUpdate must immediately restore D0 BUSY HIGH");
+
+  // 2. Verify native EPAPER_BADGE 2v29 (no .boot0) also supports deferred mem_seq during epdUpdate!
+  const nativeFrames = [];
+  const nativeMock = createMockBadgeRuntime({
+    bootCode: BOOT_CODE,
+    firmwareVersion: "2v29",
+    boardName: "EPAPER_BADGE",
+    omitNativeBadge: false,
+    useFakeTimers: true,
+    autoStart: false,
+    slicedRendering: true,
+    enableDirect2bpp: true,
+    noEchoNoise: true,
+    epdUpdateDelayMs: 3000,
+  });
+  t.after(() => nativeMock.destroy());
+  nativeMock.storage.write("fugu_sprites.bin", spritesPack);
+  const nativeTransport = createBadgeTransport({ customConnection: nativeMock.connection });
+  nativeTransport.onEvent((ev) => {
+    if (ev.type === "frame") nativeFrames.push(ev.data);
+  });
+  nativeMock.sandbox.FUGU.start();
+  await nativeMock.advanceTimeAsync(3500);
+  await nativeTransport.rpc("set_pose", { screen: "swim", keepLeds: 1, ifChanged: 1 });
+  const nFx = await nativeTransport.rpc("led_fx", { kind: "mem_seq", s: "9", seq: 11 });
+  assert.equal(nFx.ok, true);
+  assert.equal(nFx.deferred, 0, "Native mock finishes slices synchronously and enters 3s epdUpdate immediately");
+  await nativeMock.advanceTimeAsync(1200);
+  assert.ok(nativeFrames.some((f) => f && f.ev === "mem_done" && f.seq === 11), "Native EPAPER_BADGE must emit mem_done during epdUpdate");
+});
+
+test("Reef Memory Web UI, blocker SVGs, setupSelfTestDom safety, and strict same-origin ?sim=1 virtual UART bridge", async (t) => {
+  const { getMemoryBlockerSvg } = await import("../js/epaper.js");
+  for (const creature of ["starfish", "jellyfish", "octopus"]) {
+    const svgA = getMemoryBlockerSvg(creature, "#ff4d1a");
+    const svgB = getMemoryBlockerSvg(creature, "#ff261e");
+    assert.match(svgA, /<svg\b[^>]*viewBox="0 0 128 128"/);
+    assert.match(svgA, /#ff4d1a/);
+    const idA = svgA.match(/id="(mb_\d+)"/)?.[1];
+    const idB = svgB.match(/id="(mb_\d+)"/)?.[1];
+    assert.ok(idA && idB && idA !== idB, "getMemoryBlockerSvg must auto-scope gradient IDs");
+  }
+
+  // 1. Disconnected setupSelfTestDom (no location.search, no window.parent) must initialize cleanly.
+  const { documentObj } = setupSelfTestDom(t, { hash: "#memory" });
+  const appMod = await import(`../js/app.js?memUiTest=${Date.now()}`);
+  await appMod.init();
+  assert.equal(appMod.appState.route, "memory");
+  assert.equal(appMod.appState.memEmbeddedSim, false);
+
+  // 2. Strict same-origin ?sim=1 virtual UART bridge: rejects foreign origins/sources and handles Cold Reboot re-attach!
+  const parentMessages = [];
+  const winListeners = new Map();
+  const fakeParent = {
+    postMessage(msg, targetOrigin) {
+      parentMessages.push({ msg, targetOrigin });
+    },
+  };
+  const origWin = globalThis.window;
+  const origDocBody = documentObj.body;
+  documentObj.body = { classList: new Set() };
+  documentObj.body.classList.add = function(v) { Set.prototype.add.call(this, v); };
+  const fakeWin = {
+    ...origWin,
+    location: { hash: "#memory", search: "?sim=1", origin: "https://example.test" },
+    parent: fakeParent,
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, new Set());
+      winListeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      winListeners.get(type)?.delete(fn);
+    },
+  };
+  globalThis.window = fakeWin;
+  t.after(() => {
+    appMod.appState.memSimBridge?.destroy();
+    appMod.appState.memSimBridge = null;
+    appMod.appState.transport = null;
+    globalThis.window = origWin;
+    documentObj.body = origDocBody;
+  });
+
+  const bridge = appMod.initEmbeddedSimulatorBridge();
+  assert.ok(bridge, "Bridge must initialize in same-origin ?sim=1 iframe mode");
+  assert.equal(documentObj.body.classList.has("sim-embedded"), true);
+  assert.equal(parentMessages.length, 1);
+  assert.deepEqual(parentMessages[0], { msg: { type: "fugu-sim-ready" }, targetOrigin: "https://example.test" });
+
+  const dispatchMsg = (ev) => {
+    for (const fn of winListeners.get("message") || []) fn(ev);
+  };
+
+  // Evil cross-origin or wrong-source or null-origin messages must be strictly ignored!
+  dispatchMsg({ origin: "https://evil.example", source: fakeParent, data: { type: "fugu-sim-attached" } });
+  dispatchMsg({ origin: "null", source: fakeParent, data: { type: "fugu-sim-attached" } });
+  dispatchMsg({ origin: "https://example.test", source: {}, data: { type: "fugu-sim-attached" } });
+  assert.equal(appMod.appState.transport, null, "Untrusted origins/sources must not attach simulator transport");
+
+  // Trusted parent handshake attaches live Simulator Bridge transport.
+  dispatchMsg({ origin: "https://example.test", source: fakeParent, data: { type: "fugu-sim-attached" } });
+  assert.ok(appMod.appState.transport && appMod.appState.transport.isConnected());
+  assert.equal(appMod.appState.connectedLabel, "Simulator Bridge");
+
+  // Verify web page draws NO LED numbers over corners or inside Reef Memory description/buttons,
+  // and exposes the simulator button ONLY on the Setup Badge (#view-install) page!
+  const indexHtmlSrc = fs.readFileSync(new URL("../index.html", import.meta.url), "utf8");
+  const memSectionMatch = indexHtmlSrc.match(/<section id="view-memory"[\s\S]*?<\/section>/);
+  const installSectionMatch = indexHtmlSrc.match(/<section id="view-install"[\s\S]*?<\/section>/);
+  assert.ok(memSectionMatch, "index.html must include #view-memory section");
+  assert.ok(installSectionMatch, "index.html must include #view-install section");
+  assert.doesNotMatch(memSectionMatch[0], /mem-corner-tag/, "Corner orbs must not draw numeric LED tags");
+  assert.doesNotMatch(memSectionMatch[0], /\(0-3,\s*3-6,\s*6-9\)/, "Intro text must not describe LEDs with numbers");
+  assert.doesNotMatch(memSectionMatch[0], />[0369]\s*-&gt;\s*[0369]</, "Swipe buttons must not label LEDs with numbers");
+  assert.equal((indexHtmlSrc.match(/simulator\.html/g) || []).length, 1, "simulator.html button must appear ONLY once (on Setup page)");
+  assert.match(installSectionMatch[0], /simulator\.html/, "simulator.html button must live on Setup Badge (#view-install) page");
+  assert.doesNotMatch(memSectionMatch[0], /simulator\.html/, "Reef Memory game page must not include simulator button");
+  assert.match(memSectionMatch[0], /Look at the badge!/, "Reef Memory stage must include prominent Look at the badge overlay");
+  assert.match(memSectionMatch[0], /<span class="mem-pair-label">Bottom<\/span>/, "Swipe pairs must include Bottom label");
+  assert.match(memSectionMatch[0], /<span class="mem-pair-label">Left<\/span>/, "Swipe pairs must include Left label");
+  assert.match(memSectionMatch[0], /<span class="mem-pair-label">Top<\/span>/, "Swipe pairs must include Top label");
+
+  // Cross-layer color & timing parity check across js/games.js, styles.css, index.html, and badge/fugu_badge_app.js!
+  const { MEMORY_CORNER_COLORS, MEMORY_SWIPE_STEP_MS } = await import("../js/games.js");
+  const stylesCssSrc = fs.readFileSync(new URL("../styles.css", import.meta.url), "utf8");
+  assert.equal(MEMORY_CORNER_COLORS[9].hex, "#afee1a");
+  assert.deepEqual(Array.from(MEMORY_CORNER_COLORS[9].rgb), [175, 238, 26]);
+  assert.equal(MEMORY_SWIPE_STEP_MS, 750);
+  assert.match(stylesCssSrc, /\[data-corner="9"\][\s\S]*?--orb-color:\s*#afee1a[\s\S]*?--orb-rgb:\s*175,\s*238,\s*26/);
+  assert.match(memSectionMatch[0], /--dot:#afee1a/);
+  assert.match(BOOT_CODE, /MEM_C\s*=\s*new Uint8Array\(\[0,195,255,\s*155,85,255,\s*25,230,140,\s*175,238,26\]\)/);
+  assert.match(BOOT_CODE, /MEM_SW\s*=\s*750/);
+
+  // Verify end-of-game blocker status uses plain creature phrase ("An octopus blocked Fugu on round 5.") with no color adjectives.
+  appMod.appState.memGame.round = 5;
+  appMod.appState.memGame.score = 4;
+  appMod.appState.memGame.status = "missed";
+  appMod.appState.memGame.lastMiss = {
+    creature: "octopus",
+    color: { name: "Flame Orange", hex: "#ff7f11", rgb: [255, 127, 17] },
+  };
+  appMod.renderMemoryUi();
+  const octoStatus = documentObj.getElementById("mem-status").textContent;
+  assert.match(octoStatus, /^An octopus blocked Fugu on round 5\./);
+  assert.doesNotMatch(octoStatus, /orange|crimson|vermilion|tangerine|coral|flame|red/i);
+  assert.equal(documentObj.getElementById("mem-look-overlay").hidden, true, "Look at badge overlay must stay hidden after miss");
+  appMod.appState.memGame.lastMiss.creature = "starfish";
+  appMod.renderMemoryUi();
+  assert.match(documentObj.getElementById("mem-status").textContent, /^A starfish blocked Fugu on round 5\./);
+  appMod.appState.memGame.reset();
+
+  // Verify Start Game shows "Look at the badge!" + "Get ready..." on tick 1 (no subtitle flash),
+  // fires compact set_pose non-blocking, waits 1.5s, then sends compact non-coalescing FUGU.fx("mem_seq")!
+  appMod.appState.hasFugu = true;
+  const sentBefore = parentMessages.length;
+  appMod.startMemoryGame();
+  assert.equal(documentObj.getElementById("mem-look-overlay").hidden, false, "Look at the badge overlay must show synchronously on tick 1");
+  assert.equal(documentObj.getElementById("mem-look-sub").textContent, "Get ready...", "Subtitle must show Get ready... immediately without flashing Watch the LEDs blink...");
+  await new Promise((r) => setTimeout(r, 30));
+  const msgsAt30ms = parentMessages.slice(sentBefore).map((m) => String(m.msg?.payload || ""));
+  const setPoseMsg = msgsAt30ms.find((p) => p.includes('"op":"set_pose"'));
+  assert.ok(setPoseMsg, "Connected Reef Memory must transmit set_pose immediately");
+  assert.ok(setPoseMsg.length <= 120, `Compact Round 1 set_pose must stay <=120B (got ${setPoseMsg.length}B)`);
+  assert.equal(msgsAt30ms.some((p) => p.includes('"mem_seq"')), false, "mem_seq must wait 1.5s after Start Game before flashing badge");
+  await new Promise((r) => setTimeout(r, 1150));
+  const msgsAt1180ms = parentMessages.slice(sentBefore).map((m) => String(m.msg?.payload || ""));
+  assert.equal(msgsAt1180ms.some((p) => p.includes('"mem_seq"')), false, "mem_seq must still wait at 1180ms during 1.5s lead-in");
+  await new Promise((r) => setTimeout(r, 450));
+  const memSeqMsg = parentMessages.slice(sentBefore).map((m) => String(m.msg?.payload || "")).find((p) => p.includes('"mem_seq"'));
+  assert.ok(memSeqMsg, "compact FUGU.fx('mem_seq') must fire right after 1.5s lead-in even if set_pose reply has not arrived");
+  assert.ok(memSeqMsg.length <= 100, `mem_seq wire command must stay <=100B for direct single-write Serial/BLE (got ${memSeqMsg.length}B)`);
+  assert.equal(documentObj.getElementById("mem-stage").dataset.phase, "watching-badge");
+  assert.equal(documentObj.getElementById("mem-look-overlay").hidden, false);
+  assert.equal(documentObj.getElementById("mem-look-sub").textContent, "Watch the LEDs blink...");
+  appMod.cancelMemoryPlayback();
+
+  // Verify stage tap snapping between corners and near Fugu via pointerdown/pointerup on #mem-stage.
+  const stageEl = documentObj.getElementById("mem-stage");
+  stageEl.getBoundingClientRect = () => ({ left: 0, top: 0, width: 800, height: 480 });
+  appMod.appState.memGame.reset();
+  appMod.appState.memGame.sequence = [{ type: "tap", from: 9, to: 9 }];
+  appMod.appState.memGame.round = 1;
+  appMod.appState.memGame.status = "awaiting_input";
+  await stageEl.emit("pointerdown", { pointerId: 1, pointerType: "touch", clientX: 505, clientY: 130, target: stageEl });
+  await stageEl.emit("pointerup", { pointerId: 1, pointerType: "touch", clientX: 505, clientY: 130, target: stageEl });
+  assert.equal(appMod.appState.memGame.status, "round_clear", "Tap near Fugu upper side must snap to top-right orb (9) and clear round");
+  appMod.cancelMemoryPlayback();
+
+  // Verify connectPhysical triggers brief 0.2s white connect flash on established USB-C/BLE connections.
+  const appSrc = fs.readFileSync(new URL("../js/app.js", import.meta.url), "utf8");
+  assert.match(appSrc, /fireLedFx\("connect",\s*\{\s*duration:\s*200\s*\}\)/, "connectPhysical must trigger 200ms white connect LED flash");
+
+  // Simulated Cold Reboot re-emits fugu-sim-attached WITHOUT triggering a destructive fugu-sim-detach back to parent!
+  const detachBeforeReboot = parentMessages.filter((m) => m.msg?.type === "fugu-sim-detach").length;
+  dispatchMsg({ origin: "https://example.test", source: fakeParent, data: { type: "fugu-sim-attached" } });
+  const detachAfterReboot = parentMessages.filter((m) => m.msg?.type === "fugu-sim-detach").length;
+  assert.equal(detachAfterReboot, detachBeforeReboot, "Cold Reboot re-attach must not emit fugu-sim-detach back to parent");
+  assert.ok(appMod.appState.transport && appMod.appState.transport.isConnected());
+
+  // connection.off on mock_badge_runtime removes only the specified listener without closing the runtime!
+  const rtCheck = createMockBadgeRuntime({ bootCode: null, autoStart: false });
+  t.after(() => rtCheck.destroy());
+  let rxCount = 0;
+  const rxFn = () => { rxCount += 1; };
+  rtCheck.connection.on("data", rxFn);
+  rtCheck.sandbox.print("hello");
+  assert.equal(rxCount, 1);
+  rtCheck.connection.off("data", rxFn);
+  rtCheck.sandbox.print("world");
+  assert.equal(rxCount, 1);
+  assert.equal(rtCheck.connection.isOpen, true, "connection.off must be non-destructive");
+
+  // Verify simulator.js registers toggle and postMessage listeners exactly once (never inside updateGuestCountButtons).
+  const simSrc = fs.readFileSync(new URL("../js/simulator.js", import.meta.url), "utf8");
+  assert.equal((simSrc.match(/window\.addEventListener\("message",\s*handleIframeMessage\)/g) || []).length, 1);
+  assert.equal((simSrc.match(/\$\("btn-epd-delay"\)/g) || []).length, 1);
+  assert.equal((simSrc.match(/\$\("btn-toggle-webapp"\)/g) || []).length, 2, "btn-toggle-webapp should appear once in setSplitViewOpen and once in wireControls");
+
+  appMod.cancelMemoryPlayback();
+  bridge.destroy();
+  appMod.appState.memSimBridge = null;
+  appMod.appState.transport = null;
+});
+
+test("Transport compact serial set_pose (<=120B), non-coalescing mem_seq, and early post-probe connect white flash", async (t) => {
+  // 1. Over USB-C Serial, compact rpc("set_pose") and 64-move non-coalescing sendLedFx("mem_seq") stay <=120B (no chunk staging).
+  const writes = [];
+  let releaseFirstWrite;
+  let blockFirstWrite = false;
+  let failNextWrite = false;
+  const listeners = { data: new Set(), close: new Set() };
+  const fakeSerialConn = {
+    isOpen: true,
+    on(ev, fn) { listeners[ev]?.add(fn); },
+    write(data, cb) {
+      const s = String(data);
+      writes.push(s);
+      if (failNextWrite) {
+        failNextWrite = false;
+        return Promise.reject(new Error("Simulated serial write error"));
+      }
+      if (blockFirstWrite) {
+        blockFirstWrite = false;
+        return new Promise((resolve) => {
+          releaseFirstWrite = () => {
+            if (cb) cb();
+            resolve();
+          };
+        });
+      }
+      if (cb) cb();
+      return Promise.resolve();
+    },
+    close() { fakeSerialConn.isOpen = false; },
+  };
+  const tx = createBadgeTransport({
+    uart: {
+      connectAsync: async () => fakeSerialConn,
+    },
+    rpcTimeoutMs: 200,
+    writeTimeoutMs: 500,
+  });
+  await tx.connect("serial");
+
+  // Compact set_pose must emit a single <=120B line without staging global.__q.
+  const poseP = tx.rpc("set_pose", { screen: "swim", keepLeds: 1, ifChanged: 1 }, 200, { compact: true }).catch(() => {});
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(writes.length, 1, "Compact set_pose on serial must emit exactly 1 wire write (zero serial staging)");
+  assert.ok(writes[0].length <= 120, `Expected <=120B compact set_pose, got ${writes[0].length}B`);
+  assert.doesNotMatch(writes[0], /global\.__q/, "Compact set_pose must not trigger serial chunk staging");
+  await poseP;
+
+  // Non-coalescing mem_seq must never be overwritten by concurrent transient cues and stays <=120B even for 64 moves.
+  writes.length = 0;
+  blockFirstWrite = true;
+  const pTap1 = tx.sendLedFx("mem_tap", { s: "0" });
+  const pTap2 = tx.sendLedFx("mem_tap", { s: "3" });
+  const seq64 = "a".repeat(64);
+  const pSeq = tx.sendLedFx("mem_seq", { s: seq64, seq: 99 }, { coalesce: false });
+  await new Promise((r) => setTimeout(r, 10));
+  releaseFirstWrite();
+  await Promise.all([pTap1, pTap2, pSeq]);
+  const seqWrite = writes.find((w) => w.includes('"mem_seq"'));
+  assert.ok(seqWrite, "Non-coalescing mem_seq must be written even when transient cues overlap");
+  assert.ok(seqWrite.length <= 120, `64-move mem_seq wire line must stay <=120B (got ${seqWrite.length}B)`);
+  assert.doesNotMatch(seqWrite, /global\.__q/, "64-move mem_seq must fit in single serial write without chunk staging");
+  assert.equal(
+    writes.some((w) => w.includes('"s":"3"')),
+    false,
+    "Stale queued transient cue must be cleared before non-coalescing mem_seq so it cannot cancel mem_seq"
+  );
+
+  // Write errors on non-coalescing mem_seq must propagate to caller instead of silently returning false.
+  failNextWrite = true;
+  await assert.rejects(
+    () => tx.sendLedFx("mem_seq", { s: "0", seq: 100 }, { coalesce: false }),
+    /Simulated serial write error/
+  );
+  await tx.disconnect();
+
+  // 2. syncFromBadge({ flashConnect: true }) fires 200ms connect flash right after probeBadgeStatus() confirms hasFugu,
+  // BEFORE get_state resolves (and even if get_state rejects), once per connection, and NOT when flashConnect is omitted!
+  setupSelfTestDom(t, { hash: "#hub" });
+  const appMod = await import(`../js/app.js?earlyConnectFlash=${Date.now()}`);
+  const timeline = [];
+  appMod.appState.connectFlashed = false;
+  appMod.appState.transport = {
+    isConnected: () => true,
+    isTransferBusy: () => false,
+    getMode: () => "serial",
+    async probeBadgeStatus() {
+      timeline.push("probe");
+      return { ok: true, hasFugu: true, hasBadge: true, fw: "2v29", board: "EPAPER_BADGE" };
+    },
+    async sendLedFx(kind, opts) {
+      timeline.push(`fx:${kind}:${opts?.duration}`);
+      return true;
+    },
+    async rpc(op) {
+      timeline.push(`rpc:${op}`);
+      throw new Error("Simulated get_state timeout");
+    },
+    async rawWrite() {},
+  };
+  await appMod.syncFromBadge({ flashConnect: true });
+  assert.equal(timeline[0], "probe");
+  assert.equal(timeline[1], "fx:connect:200", "connect flash must fire immediately after probe confirms hasFugu, before get_state");
+  assert.equal(timeline[2], "rpc:get_state");
+
+  // Re-running syncFromBadge on same connection must NOT flash white a second time.
+  const fxCountBefore = timeline.filter((x) => x.startsWith("fx:connect")).length;
+  await appMod.syncFromBadge({ flashConnect: true });
+  assert.equal(timeline.filter((x) => x.startsWith("fx:connect")).length, fxCountBefore, "connect flash must fire at most once per connection");
+
+  // Omitting flashConnect (e.g. simulator bridge / manual guestbook refresh) must NOT flash connect.
+  appMod.appState.connectFlashed = false;
+  await appMod.syncFromBadge();
+  assert.equal(timeline.filter((x) => x.startsWith("fx:connect")).length, fxCountBefore, "syncFromBadge() without flashConnect must not flash connect");
+  appMod.appState.transport = null;
+});

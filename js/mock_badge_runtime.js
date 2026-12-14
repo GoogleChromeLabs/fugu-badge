@@ -318,6 +318,7 @@ export function createMockBadgeRuntime({
   spiMaxTransferBytes = Infinity,
   vectorFontRenderer = null,
   enableDirect2bpp = Boolean(vectorFontRenderer),
+  epdUpdateDelayMs: initialEpdUpdateDelayMs = 0,
   onLedWrite = null,
   onRender = null,
 } = {}) {
@@ -406,6 +407,7 @@ export function createMockBadgeRuntime({
     realTimeouts.clear();
     realIntervals.clear();
     fakeTimers.clear();
+    D0._val = 1;
   }
   function advanceTime(ms) {
     if (!useFakeTimers) throw new Error("advanceTime requires useFakeTimers: true");
@@ -580,6 +582,7 @@ export function createMockBadgeRuntime({
   let accelReading = [0, 0, 1];
   let showRenderRejectNext = false;
   let showRenderDelayMs = 0;
+  let epdUpdateDelayMs = Math.max(0, Number(initialEpdUpdateDelayMs) || 0);
 
   let activeSpiRender = null;
   let lastSliceGfx = null;
@@ -1057,6 +1060,7 @@ export function createMockBadgeRuntime({
           // Mirror real epaper_badge.js gotcha: throws without resetting epaperBusy itself!
           return Promise.reject(new Error("Simulated SPI/showRendering failure"));
         }
+        let rec;
         if (slicedRendering) {
           const allOps = [];
           const sliceOps = [];
@@ -1080,7 +1084,7 @@ export function createMockBadgeRuntime({
               framebuffer.set(snap.pixels, bandY * 800);
             }
           }
-          const rec = {
+          rec = {
             at: fakeNow,
             opsCount: allOps.length,
             ops: allOps,
@@ -1090,13 +1094,11 @@ export function createMockBadgeRuntime({
             imageEntries,
             framebuffer,
           };
-          log.renders.push(rec);
-          notifyRender(rec);
         } else {
           const g = makeMockGraphics(800, 480, 2);
           cb(g);
           const snap = g._snapshotSlice();
-          const rec = {
+          rec = {
             at: fakeNow,
             opsCount: g.ops.length,
             ops: g.ops,
@@ -1105,10 +1107,21 @@ export function createMockBadgeRuntime({
             imageEntries: snap.imageEntries,
             framebuffer: snap.pixels,
           };
+        }
+        const finishNative = () => {
           log.renders.push(rec);
           notifyRender(rec);
+          MockBadge.epaperBusy = false;
+        };
+        if (epdUpdateDelayMs > 0) {
+          return new Promise((resolve) => {
+            setT(() => {
+              finishNative();
+              resolve();
+            }, epdUpdateDelayMs);
+          });
         }
-        MockBadge.epaperBusy = false;
+        finishNative();
         return Promise.resolve();
       };
       if (showRenderDelayMs > 0) {
@@ -1245,9 +1258,18 @@ export function createMockBadgeRuntime({
           imageEntries: activeSpiRender.imageEntries,
           framebuffer: activeSpiRender.framebuffer,
         };
-        log.renders.push(rec);
-        notifyRender(rec);
         activeSpiRender = null;
+        if (epdUpdateDelayMs > 0) {
+          D0._val = 0;
+          setT(() => {
+            D0._val = 1;
+            log.renders.push(rec);
+            notifyRender(rec);
+          }, epdUpdateDelayMs);
+        } else {
+          log.renders.push(rec);
+          notifyRender(rec);
+        }
       }
     },
   };
@@ -1433,6 +1455,7 @@ export function createMockBadgeRuntime({
     activeSpiRender = null;
     lastSliceGfx = null;
     lastFramebuffer = null;
+    D0._val = 1;
     wakeCause = cause;
     wakePin = pin;
     delete sandbox.FUGU;
@@ -1503,6 +1526,9 @@ export function createMockBadgeRuntime({
     on(ev, fn) {
       if (listeners[ev]) listeners[ev].add(fn);
     },
+    off(ev, fn) {
+      if (listeners[ev]) listeners[ev].delete(fn);
+    },
     write(data, cb) {
       const lines = String(data).split("\n");
       for (const line of lines) {
@@ -1548,6 +1574,7 @@ export function createMockBadgeRuntime({
     setAccel: (vec) => { accelReading = vec; },
     setRenderFailureNext: (flag = true) => { showRenderRejectNext = flag; },
     setRenderDelayMs: (ms) => { showRenderDelayMs = ms; },
+    setEpdUpdateDelayMs: (ms) => { epdUpdateDelayMs = Math.max(0, Number(ms) || 0); },
     injectErrorFlags: (flags) => { if (Array.isArray(flags)) errorFlags.push(...flags); },
     injectBootFault: (fault) => { bootFault = fault || null; },
     setNrfWakeStrict2v29: (flag = true) => { nrfWakeStrict = Boolean(flag); },

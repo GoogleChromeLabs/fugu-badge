@@ -42,16 +42,22 @@
   var LED_CAP_MS = 60 * 1000;
   var SHAKE_G = 1.5;
   var RING_SIZE = 16;
-  var PHOTO_POOL = 32;
+  var PPOOL = 32;
   var MAX_ENTRIES = 100;
   var MAX_UPLOAD = 30980;
   var FLOG_SIZE = 4096;
   var UPLOAD_STALE_MS = 30000;
+  var ARCH = "gb_archive.json", ST_FN = "state.json", GB_FN = "guestbook.json";
   var APP_URL = "googlechromelabs.github.io/fugu-badge";
   var MASTER_LED_SCALE = 0.82;
   var ARC_IDX = [1, 2, 3, 4, 5, 6, 7, 8];
   var PAL = new Uint8Array([0,210,255,0,130,215, 20,230,125,0,195,210, 255,195,35,20,230,125, 255,110,30,255,180,40, 175,95,255,0,205,255, 185,85,255,115,35,230, 45,125,255,0,225,255, 185,238,255,255,215,115]);
   var P_OCEAN = 0, P_KELP = 6, P_HORIZON = 12, P_CORAL = 18, P_VIOLET = 24, P_MERCY = 30, P_COBALT = 36, P_ICE = 42;
+  var MEM_K = "0369abcdef";
+  var MEM_F = new Uint8Array([0,3,6,9,0,3,3,6,6,9]);
+  var MEM_T = new Uint8Array([0,3,6,9,3,0,6,3,9,6]);
+  var MEM_C = new Uint8Array([0,195,255, 155,85,255, 25,230,140, 175,238,26]);
+  var MEM_SW = 750;
   var STICKER_KEYS = ["happy-fugu", "puffed-fugu", "starfish", "pearl-clam", "crab"];
   var STICKER_IDX = { "happy-fugu": 3, "puffed-fugu": 4, "starfish": 5, "pearl-clam": 6, "crab": 7 };
   function getQuip(i) {
@@ -78,7 +84,7 @@
 
   var ledBuf = new Uint8Array(30);
   var ledTimer = null, ledAnimTimer = null, renderLedTimer = null, upTimer = null;
-  var idleTimer = null, shakeTimer = null, renderRetryTimer = null;
+  var idleTimer = null, shakeTimer = null, rRetry = null;
   var watchIds = [], onNrfConnect = null, onNrfDisconnect = null;
   var ledActive = false, ledKind = "", ledHoldUntil = 0, upFrac = 0;
   var bleConnected = prevBleConnected, renderBusy = false;
@@ -86,8 +92,9 @@
   delete G.__FUGU_RELOAD_SLEEP__;
   var booted = false, renderCount = 0, slicesDrawn = 0, lastFault = null;
   var curRenderScreen = null, curSnap = null, lastRender = null;
+  var rKeep = false;
   var lastBtnMs = -1000;
-  var btnPressedState = false, btn1Down = false, btn1LongFired = false, btn1HoldTimer = null;
+  var btnPressedState = false, btn1Down = false, btn1LongFired = false, b1T = null;
   try {
     if (!bleConnected && typeof NRF !== "undefined" && typeof NRF.getSecurityStatus === "function") {
       var sec = NRF.getSecurityStatus();
@@ -100,8 +107,11 @@
   var logRing = [];
 
   function runGc(){if(typeof process!=="undefined"&&process.memory)try{process.memory(true);}catch(e){}}
+  function fwVer(){return(typeof process!=="undefined"&&process.version)?String(process.version):"";}
+  function brdName(){return(typeof process!=="undefined"&&process.env&&process.env.BOARD)?String(process.env.BOARD):"";}
+  function hasKey(o,k){return Object.prototype.hasOwnProperty.call(o,k);}
   function parseVer() {
-    var s = (typeof process !== "undefined" && process.version) ? String(process.version) : "";
+    var s = fwVer();
     var m = s.match(/(\d+)v(\d+)(?:\.(\d+))?/);
     if (!m) return { major: 0, minor: 0, patch: 0 };
     return {
@@ -238,7 +248,7 @@
   function ambCap() { return supportsTimedSleep() ? 8 : 2; }
 
   function loadState() {
-    var st = rJ("state.json") || {};
+    var st = rJ(ST_FN) || {};
     if (typeof st.ambientPose !== "number") st.ambientPose = 0;
     if (typeof st.ambientRemaining !== "number") st.ambientRemaining = ambCap();
     if (typeof st.shakeCount !== "number") st.shakeCount = 0;
@@ -259,7 +269,7 @@
   }
 
   function loadGuestbook() {
-    var gb = rJ("guestbook.json") || {};
+    var gb = rJ(GB_FN) || {};
     if (typeof gb.totalVisitors !== "number") gb.totalVisitors = 0;
     if (typeof gb.head !== "number") gb.head = 0;
     if (typeof gb.archiveCount !== "number") gb.archiveCount = 0;
@@ -280,13 +290,13 @@
 
   function freeOldestPhoto(gb, skipSlot) {
     if (gb.archiveCount > 0) {
-      var arch = rJ("gb_archive.json");
+      var arch = rJ(ARCH);
       if (!Array.isArray(arch)) arch = [];
       for (var j = arch.length - 1; j >= 0; j--) {
         var ae = arch[j];
         if (ae && typeof ae.slot === "number" && ae.slot >= 0 && ae.slot !== skipSlot) {
           evictEntryPhoto(ae, true);
-          wJ("gb_archive.json", arch);
+          wJ(ARCH, arch);
           return { kind: 2, bytes: MAX_UPLOAD };
         }
       }
@@ -308,7 +318,7 @@
       }
     }
     if (gb.archiveCount > 0) {
-      var arch = rJ("gb_archive.json");
+      var arch = rJ(ARCH);
       if (!Array.isArray(arch)) arch = [];
       var archDirty = false;
       for (var ai = 0; ai < arch.length; ai++) {
@@ -317,14 +327,14 @@
           archDirty = true;
         }
       }
-      if (archDirty) wJ("gb_archive.json", arch);
+      if (archDirty) wJ(ARCH, arch);
     }
   }
 
   function collectAllEntries(gb) {
     var all = gb.entries.slice();
     if (gb.archiveCount > 0) {
-      var arch = rJ("gb_archive.json");
+      var arch = rJ(ARCH);
       if (Array.isArray(arch)) {
         for (var i = 0; i < arch.length; i++) all.push(arch[i]);
       }
@@ -357,12 +367,12 @@
       if (promote && idx > 0) {
         gb.entries.splice(idx, 1);
         gb.entries.unshift(hot);
-        wJ("guestbook.json", gb);
+        wJ(GB_FN, gb);
       }
       return { gb: gb, entry: hot, promoted: !!(promote && idx > 0) };
     }
     if (gb.archiveCount > 0) {
-      var arch = rJ("gb_archive.json");
+      var arch = rJ(ARCH);
       if (!Array.isArray(arch)) arch = [];
       var aIdx = findIdxByKey(arch, cleanNum, cleanName);
       if (aIdx >= 0) {
@@ -374,9 +384,9 @@
           for (var oi = ov.length - 1; oi >= 0; oi--) arch.unshift(ov[oi]);
         }
         gb.archiveCount = arch.length;
-        if (arch.length) wJ("gb_archive.json", arch);
-        else S.erase("gb_archive.json");
-        wJ("guestbook.json", gb);
+        if (arch.length) wJ(ARCH, arch);
+        else S.erase(ARCH);
+        wJ(GB_FN, gb);
         return { gb: gb, entry: found, promoted: true };
       }
     }
@@ -436,7 +446,7 @@
     }
     st.pairDeck = deck;
     st.lastPair = out.slice();
-    wJ("state.json", st);
+    wJ(ST_FN, st);
     return out;
   }
 
@@ -448,7 +458,7 @@
     var pick = deck.shift();
     st.singleDeck = deck;
     st.lastSingle = pick;
-    wJ("state.json", st);
+    wJ(ST_FN, st);
     return pick;
   }
 
@@ -457,11 +467,17 @@
   }
 
   function clearT(id) { if (id) clearTimeout(id); return null; }
+  function keepLed() { return rKeep || !!(pendingJob && pendingJob.keepLeds); }
+  function syncSlicePause() {
+    if (up !== null || ledKind === "mem_seq" || ledKind === "mem_tap") G.__FUGU_UPLOADING__ = 1;
+    else delete G.__FUGU_UPLOADING__;
+  }
 
   function stopLedAnim() {
     if (ledAnimTimer) { clearInterval(ledAnimTimer); ledAnimTimer = null; }
     if (renderLedTimer) { clearTimeout(renderLedTimer); renderLedTimer = null; }
     ledKind = "";
+    syncSlicePause();
   }
 
   function ledClearBuf() {
@@ -534,18 +550,90 @@
   }
 
   function ensureRenderLeds() {
-    if (mode === "stopped" || typeof Badge === "undefined") return;
+    if (mode === "stopped" || typeof Badge === "undefined" || keepLed()) return;
     if (!ledActive || ledKind === "" || (ledKind === "upload" && up === null)) {
       startLedAnim("render");
     }
   }
 
   function finishLedCue(fromKind) {
-    if (fromKind !== "render" && mode !== "stopped" && (renderBusy || pendingJob)) {
+    if (fromKind !== "render" && mode !== "stopped" && (renderBusy || pendingJob) && !keepLed()) {
       startLedAnim("render");
     } else {
       ledOff();
     }
+  }
+
+  function drawMemStep(ch, sub) {
+    var mi = MEM_K.indexOf(ch);
+    if (mi < 0) return false;
+    var lf = MEM_F[mi], lt = MEM_T[mi];
+    if (lf === lt) {
+      setLedPx(lf, (MEM_C[lf] * 210) >> 8, (MEM_C[lf + 1] * 210) >> 8, (MEM_C[lf + 2] * 210) >> 8);
+      return false;
+    }
+    var dir = lt > lf ? 1 : -1;
+    function putQ(q, w) {
+      if (w <= 0) return;
+      setLedPx(
+        lf + q * dir,
+        ((MEM_C[lf] + Math.floor(((MEM_C[lt] - MEM_C[lf]) * q) / 3)) * w) >> 8,
+        ((MEM_C[lf + 1] + Math.floor(((MEM_C[lt + 1] - MEM_C[lf + 1]) * q) / 3)) * w) >> 8,
+        ((MEM_C[lf + 2] + Math.floor(((MEM_C[lt + 2] - MEM_C[lf + 2]) * q) / 3)) * w) >> 8
+      );
+    }
+    var pos = sub <= 60 ? 0 : (sub >= 690 ? 768 : Math.floor(((sub - 60) * 768) / 630));
+    var seg = pos >> 8, f = pos & 255;
+    if (seg >= 3) {
+      putQ(3, 210);
+    } else {
+      putQ(seg, ((256 - f) * 210) >> 8);
+      if (f > 0) putQ(seg + 1, (f * 210) >> 8);
+    }
+    return true;
+  }
+
+  function runMemSeq(s, seqNum) {
+    stopLedAnim();
+    ledTimer = clearT(ledTimer);
+    if (typeof Badge === "undefined" || mode === "stopped") return;
+    var len = s.length;
+    if (!len) { finishLedCue("mem_seq"); emit({ ev: "mem_done", seq: seqNum }); return; }
+    diagLog("led", "mem_seq");
+    var t0 = Date.now(), total = 0, done = false;
+    var ons = new Uint16Array(len);
+    for (var si = 0; si < len; si++) {
+      var onMs = MEM_K.indexOf(s.charAt(si)) >= 4 ? MEM_SW : 500;
+      ons[si] = onMs;
+      total += onMs + 500;
+    }
+    ledActive = true;
+    ledKind = "mem_seq";
+    syncSlicePause();
+    function endSeq() {
+      if (done) return;
+      done = true;
+      finishLedCue("mem_seq");
+      emit({ ev: "mem_done", seq: seqNum });
+    }
+    function step() {
+      renderLedTimer = null;
+      if (done || mode === "stopped" || !ledActive || ledKind !== "mem_seq") return;
+      var el = Date.now() - t0;
+      if (el >= total) { endSeq(); return; }
+      var idx = 0, cur = 0;
+      while (idx < len && el >= cur + ons[idx] + 500) { cur += ons[idx] + 500; idx += 1; }
+      if (idx >= len) { endSeq(); return; }
+      var onMs2 = ons[idx], sub = el - cur;
+      ledClearBuf();
+      var nxt = sub < onMs2
+        ? (drawMemStep(s.charAt(idx), sub) ? Math.min(30, onMs2 - sub) : Math.max(15, onMs2 - sub))
+        : Math.max(15, onMs2 + 500 - sub);
+      pushLeds(true);
+      if (!done && mode !== "stopped" && ledActive && ledKind === "mem_seq") renderLedTimer = setTimeout(step, nxt);
+    }
+    step();
+    ledTimer = setTimeout(endSeq, Math.min(Math.max(total + 1500, 2000), 120000));
   }
 
   function drawUploadBar(now) {
@@ -609,9 +697,10 @@
     if(k!=="render")diagLog("led",k);
     var t0=Date.now(),oa=opts.outcome?String(opts.outcome):"";
     var tf=(k==="turn_human"&&(oa==="human"||oa==="draw"))||(k==="turn_fugu"&&(oa==="fugu"||oa==="draw"));
-    var dd=k==="turn_human"?(tf?3250:1450):(k==="turn_fugu"?(tf?3250:1100):(k==="probe_idx"?1800:(k==="btn1"?1300:(k==="btn1_long"?1600:(k==="render"?LED_CAP_MS:(k==="ble"?5000:((k==="win_human"||k==="win_fugu"||k==="puff"||k==="puff_burst"||k==="draw"||oa==="puff"||oa==="banked")?2800:1200)))))));
+    var tapSw=k==="mem_tap"&&MEM_K.indexOf(String(opts.s||"0").charAt(0))>=4;
+    var dd=k==="connect"?200:(k==="mem_tap"?(tapSw?MEM_SW:380):(k==="mem_err"?1400:(k==="turn_human"?(tf?3250:1450):(k==="turn_fugu"?(tf?3250:1100):(k==="probe_idx"?1800:(k==="btn1"?1300:(k==="btn1_long"?1600:(k==="render"?LED_CAP_MS:(k==="ble"?5000:((k==="win_human"||k==="win_fugu"||k==="puff"||k==="puff_burst"||k==="draw"||oa==="puff"||oa==="banked")?2800:1200))))))))));
     var dur=Math.min(Math.max(Number(opts.duration||opts.ms||dd),150),LED_CAP_MS),hue=String(opts.hue||opts.cue||k);
-    ledActive=true;ledKind=k;
+    ledActive=true;ledKind=k;syncSlicePause();
     function tick(){
       if(mode==="stopped"){stopLedAnim();return;}
       var el=Date.now()-t0;
@@ -620,7 +709,15 @@
       var u=Math.min(1,el/Math.max(1,dur)),fade=u>0.72?(1-u)/0.28:1;
       ledClearBuf();
       var i,pos,w,sc;
-      if(k==="probe_idx"){
+      if(k==="connect"){
+        for(i=0;i<10;i++)setLedPx(i,176,176,176);
+      }else if(k==="mem_tap"){
+        drawMemStep(String(opts.s||"0").charAt(0),Math.min(MEM_SW-1,el));
+      }else if(k==="mem_err"){
+        var er=isInt(opts.r)?Math.min(255,opts.r):255,eg=isInt(opts.g)?Math.min(255,opts.g):52,eb=isInt(opts.b)?Math.min(255,opts.b):24;
+        var ep=(0.35+0.65*Math.abs(Math.sin(u*6.2832)))*fade*MASTER_LED_SCALE;
+        for(i=0;i<10;i++)setLedPx(i,er*ep,eg*ep,eb*ep);
+      }else if(k==="probe_idx"){
         var pIdx=Math.max(0,Math.min(9,Math.floor(Number(opts.idx||0))));
         var pr=0.55+0.45*(0.5+0.5*Math.sin(el/140));
         setLedPx(pIdx,45*pr*tf2,220*pr*tf2,255*pr*tf2);
@@ -658,7 +755,7 @@
       else{var ph2=(el%1600)/800;pos=(ph2<=1?ph2:2-ph2)*7;for(i=0;i<8;i++){sc=(0.20+0.80*Math.max(0,1-Math.abs(i-pos)*0.42))*tf2;setArcMix(i,P_OCEAN,0,sc*0.63);}}
       pushLeds(true);
     }
-    if(k==="render"){function stepRenderLed(){renderLedTimer=null;if(mode==="stopped"||!ledActive||ledKind!=="render")return;tick();if(mode!=="stopped"&&ledActive&&ledKind==="render")renderLedTimer=setTimeout(stepRenderLed,220);}tick();renderLedTimer=setTimeout(stepRenderLed,220);}else{tick();ledAnimTimer=setInterval(tick,60);}
+    if(k==="render"){function stepRenderLed(){renderLedTimer=null;if(mode==="stopped"||!ledActive||ledKind!=="render")return;tick();if(mode!=="stopped"&&ledActive&&ledKind==="render")renderLedTimer=setTimeout(stepRenderLed,220);}tick();renderLedTimer=setTimeout(stepRenderLed,220);}else if(k==="connect"){tick();}else{tick();ledAnimTimer=setInterval(tick,tapSw?30:60);}
     ledTimer=setTimeout(function(){finishLedCue(k);},dur);
   }
 
@@ -702,6 +799,9 @@
     if (brd !== undefined) g.setColor(brd).drawRect(x, y, x + w - 1, y + h - 1);
   }
 
+  function sf(g, c, s) { g.setColor(c).setFont("Vector", s); }
+  function fv(g, s) { g.setFont("Vector", s); }
+
   function drawStr(g, txt, x, y, h) {
     if (y > SY2 || y + (h || 28) < SY1) return;
     g.drawString(String(txt || ""), x, y);
@@ -714,16 +814,16 @@
     var fs = typeof maxFs === "number" ? maxFs : Math.min(28, Math.max(16, h - 8));
     if (snap && cacheKey && snap._fs && snap._fs[cacheKey]) {
       fs = snap._fs[cacheKey];
-      g.setColor(fg).setFont("Vector", fs);
+      sf(g, fg, fs);
     } else {
-      g.setColor(fg).setFont("Vector", fs);
+      sf(g, fg, fs);
       var sw = g.stringWidth(txt);
       if (sw > w - 16 && sw > 0) {
         fs = Math.max(lo, Math.floor((fs * (w - 18)) / sw));
-        g.setFont("Vector", fs);
+        fv(g, fs);
         while (fs > lo && g.stringWidth(txt) > w - 16) {
           fs -= 1;
-          g.setFont("Vector", fs);
+          fv(g, fs);
         }
       }
       if (snap && cacheKey) {
@@ -740,12 +840,12 @@
     var fs = maxFs;
     if (snap && cacheKey && snap._fs && snap._fs[cacheKey]) {
       fs = snap._fs[cacheKey];
-      g.setFont("Vector", fs);
+      fv(g, fs);
     } else {
-      g.setFont("Vector", fs);
+      fv(g, fs);
       while (fs > minFs && g.stringWidth(txt) > maxW) {
         fs -= 1;
-        g.setFont("Vector", fs);
+        fv(g, fs);
       }
       if (snap && cacheKey) {
         if (!snap._fs) snap._fs = {};
@@ -972,7 +1072,7 @@
     } else {
       drawSpriteInt(g, sprites, 3, fx + 88, fy + 40, 176, sliceY, sliceH, undefined, lut, snap);
       pill(g, fx + 24, fy + 240, 304, 38, 3, 1, "BE THE FIRST GUEST", 24, 16, snap, "fg" + fx);
-      g.setColor(0).setFont("Vector", 20);
+      sf(g, 0, 20);
       drawStr(g, "Scan QR on right to sign &", fx + 28, fy + 292, 24);
       drawStr(g, "snap your badge photo!", fx + 46, fy + 320, 24);
     }
@@ -985,7 +1085,7 @@
       pInfo = inspectPhotoFile("p_" + sl + ".img");
     }
     if (!pInfo) {
-      sk = (ent && ent.sticker && Object.prototype.hasOwnProperty.call(STICKER_IDX, ent.sticker))
+      sk = (ent && ent.sticker && hasKey(STICKER_IDX, ent.sticker))
         ? ent.sticker
         : (ent ? pickSticker(ent.num) : null);
       sIdx = sk ? STICKER_IDX[sk] : defIdx;
@@ -1112,12 +1212,12 @@
       scanLb(gb.entries);
       gb = null;
       if (hasArch) {
-        var arch = rJ("gb_archive.json");
+        var arch = rJ(ARCH);
         scanLb(arch);
         arch = null;
       }
       scanLb = null;
-    } else if (sc === "sleep") {
+    } else if (sc === "sleep" || sc === "swim") {
       need.push(0);
     }
     gb = null;
@@ -1184,48 +1284,48 @@
         drawPhotoCard(g,card0,sprites,12,8,sliceY,sliceH,lut,snap);
         pill(g,8,364,368,40,e0?2:0,e0?0:1,e0?e0.banner:"FUGU REEF GUESTBOOK",30,15,snap,"b0");
         box(g,8,408,368,66,1,0);
-        g.setColor(0).setFont("Vector",24);
+        sf(g,0,24);
         var n0=e0?(e0.note===""?"Signed the Reef Guestbook!":'"'+e0.note+'"'):'"Open the Web App to sign!"';
         drawLines(g,getWrappedLines(g,snap,"n0",n0,352),16,414,27,2);
         if(sc==="puff"){
           pill(g,384,10,404,38,3,1,"DON'T TAP THE GLASS!",24,16,snap,"pt");
           drawSpriteInt(g,sprites,4,496,56,176,sliceY,sliceH,undefined,lut,snap);
           box(g,384,240,404,92,1,0);
-          g.setColor(3).setFont("Vector",28);drawStr(g,"Puff #"+snap.shakeCount,404,254,34);
-          g.setColor(0).setFont("Vector",18);drawStr(g,"Reef tank was shaken!",404,294,24);
+          sf(g,3,28);drawStr(g,"Puff #"+snap.shakeCount,404,254,34);
+          sf(g,0,18);drawStr(g,"Reef tank was shaken!",404,294,24);
         }else if(snap.stage===1){
           pill(g,384,10,404,38,0,1,"PROJECT FUGU * CAPABILITIES",22,14,snap,"st1");
           drawSpriteInt(g,sprites,1,384,56,2,sliceY,sliceH,undefined,lut,snap);
           var caps=[[60,3,"Web Bluetooth"],[104,0,"Web Serial"],[148,0,"WebHID"],[192,3,"WebUSB"]];
           for(var ck=0;ck<4;ck++){var cp=caps[ck];pill(g,570,cp[0],218,36,cp[1]===3?2:1,0,cp[2],22,14,snap,"cp"+ck);}
           box(g,384,240,404,92,2,0);
-          g.setColor(0).setFont("Vector",20);drawStr(g,"Static Web Page -> Hardware",400,250,24);
-          g.setFont("Vector",18);drawLines(g,getWrappedLines(g,snap,"cap","Zero install. Pairs live from Chrome.",372),400,286,24,2);
+          sf(g,0,20);drawStr(g,"Static Web Page -> Hardware",400,250,24);
+          fv(g,18);drawLines(g,getWrappedLines(g,snap,"cap","Zero install. Pairs live from Chrome.",372),400,286,24,2);
         }else if(snap.stage===2){
           pill(g,384,10,404,38,3,1,"REEF LEADERBOARD",24,16,snap,"st2");
           drawSpriteInt(g,sprites,2,608,56,2,sliceY,sliceH,undefined,lut,snap);
           box(g,384,56,220,176,1,0);
-          g.setColor(3).setFont("Vector",15);drawStr(g,"REEF XO (F-H-D)",396,68,20);
-          g.setColor(0).setFont("Vector",18);drawStr(g,snap.fuguWins+" - "+snap.humanWins+" - "+snap.draws,396,92,24);
-          g.setColor(3).setFont("Vector",15);drawStr(g,"PEARL RECORD",396,128,20);
+          sf(g,3,15);drawStr(g,"REEF XO (F-H-D)",396,68,20);
+          sf(g,0,18);drawStr(g,snap.fuguWins+" - "+snap.humanWins+" - "+snap.draws,396,92,24);
+          sf(g,3,15);drawStr(g,"PEARL RECORD",396,128,20);
           g.setColor(0);drawFitStr(g,snap.bestPearls+" ("+snap.bestHolder+")",396,152,208,16,11,snap,"ibp");
-          g.setColor(3).setFont("Vector",15);drawStr(g,"GUESTBOOK",396,186,20);
-          g.setColor(0).setFont("Vector",16);drawStr(g,snap.totalVisitors+" Signed",396,208,22);
+          sf(g,3,15);drawStr(g,"GUESTBOOK",396,186,20);
+          sf(g,0,16);drawStr(g,snap.totalVisitors+" Signed",396,208,22);
           box(g,384,240,404,92,2,0);
-          g.setColor(0).setFont("Vector",20);drawLines(g,getWrappedLines(g,snap,"lb","Challenge Fugu on your phone!",372),400,260,26,2);
+          sf(g,0,20);drawLines(g,getWrappedLines(g,snap,"lb","Challenge Fugu on your phone!",372),400,260,26,2);
         }else{
           pill(g,384,10,404,38,0,1,"PROJECT FUGU * REEF BADGE",22,14,snap,"st0");
           drawSpriteInt(g,sprites,0,496,56,2,sliceY,sliceH,undefined,lut,snap);
           box(g,384,240,404,92,1,0);
-          g.setColor(0).setFont("Vector",22);drawLines(g,getWrappedLines(g,snap,"q0",getQuip(snap.quipIdx),372),400,254,28,2);
+          sf(g,0,22);drawLines(g,getWrappedLines(g,snap,"q0",getQuip(snap.quipIdx),372),400,254,28,2);
         }
         drawQR(g,386,352,3);
-        g.setColor(0).setFont("Vector",22);drawStr(g,"Sign & Play on Phone",498,360,26);
-        g.setFont("Vector",15);drawStr(g,APP_URL,498,398,20);
-        g.setFont("Vector",22);drawStr(g,"Reef Guests: "+snap.totalVisitors,498,432,28);
+        sf(g,0,22);drawStr(g,"Sign & Play on Phone",498,360,26);
+        fv(g,15);drawStr(g,APP_URL,498,398,20);
+        fv(g,22);drawStr(g,"Reef Guests: "+snap.totalVisitors,498,432,28);
       }else if(sc==="pair"){
         box(g,0,0,W,38,0);
-        if(SY1<=38){g.setColor(1).setFont("Vector",24);drawStr(g,"FUGU'S REEF GUESTBOOK",14,7,30);}
+        if(SY1<=38){sf(g,1,24);drawStr(g,"FUGU'S REEF GUESTBOOK",14,7,30);}
         pill(g,548,4,240,30,2,0,(snap.totalVisitors||0)+" Visitors",22,14,snap,"pv");
         var cA=snap.cards[0]||{entry:null,photo:null,stIdx:3},cB=snap.cards[1]||{entry:null,photo:null,stIdx:3};
         drawPhotoCard(g,cA,sprites,16,40,sliceY,sliceH,lut,snap);
@@ -1240,27 +1340,27 @@
             var nTxt=ent?(ent.note===""?"Signed the Reef Guestbook!":'"'+ent.note+'"'):APP_URL;
             var pKey="p"+pk,pFsKey="pf"+pk,pLines=snap._lines&&snap._lines[pKey],pFs=snap._fs&&snap._fs[pFsKey];
             if(!pLines||!pFs){
-              if(!ent){pFs=17;pLines=[nTxt];if(!snap._lines)snap._lines={};snap._lines[pKey]=pLines;g.setColor(0).setFont("Vector",17);}
+              if(!ent){pFs=17;pLines=[nTxt];if(!snap._lines)snap._lines={};snap._lines[pKey]=pLines;sf(g,0,17);}
               else{
-                g.setColor(0).setFont("Vector",24);
+                sf(g,0,24);
                 if(g.stringWidth(nTxt)<=364){pFs=24;pLines=[nTxt];if(!snap._lines)snap._lines={};snap._lines[pKey]=pLines;}
-                else{pFs=21;g.setFont("Vector",21);pLines=getWrappedLines(g,snap,pKey,nTxt,364);}
+                else{pFs=21;fv(g,21);pLines=getWrappedLines(g,snap,pKey,nTxt,364);}
               }
               if(!snap._fs)snap._fs={};snap._fs[pFsKey]=pFs;
-            }else{g.setColor(0).setFont("Vector",pFs);}
+            }else{sf(g,0,pFs);}
             if(pFs===24||pFs===17)drawStr(g,pLines[0],cx+8,pFs===17?447:442,28);
             else drawLines(g,pLines,cx+8,434,23,2);
           }
         }
       }else if(sc==="leaderboard"){
         box(g,0,0,W,38,0);
-        if(SY1<=38){g.setColor(1).setFont("Vector",24);drawStr(g,"FUGU REEF LEADERBOARD",14,7,30);}
+        if(SY1<=38){sf(g,1,24);drawStr(g,"FUGU REEF LEADERBOARD",14,7,30);}
         pill(g,548,4,240,30,2,0,(snap.totalVisitors||0)+" Visitors",22,14,snap,"lbv");
         pill(g,12,48,380,36,3,1,"PUFFER TAC TOE",24,16,snap,"lbt");
         box(g,12,84,380,252,1,0);
-        g.setColor(3).setFont("Vector",15);drawStr(g,"Reef Tally (Fugu, Human, Draw)",24,94,20);
-        g.setColor(0).setFont("Vector",24);drawStr(g,snap.fuguWins+" - "+snap.humanWins+" - "+snap.draws,24,116,28);
-        g.setColor(3).setFont("Vector",15);drawStr(g,"TOP CHALLENGERS",24,158,20);
+        sf(g,3,15);drawStr(g,"Reef Tally (Fugu, Human, Draw)",24,94,20);
+        sf(g,0,24);drawStr(g,snap.fuguWins+" - "+snap.humanWins+" - "+snap.draws,24,116,28);
+        sf(g,3,15);drawStr(g,"TOP CHALLENGERS",24,158,20);
         var tt=snap.topTtt||[];
         if(tt.length){
           for(var ti=0;ti<tt.length;ti++){
@@ -1269,15 +1369,15 @@
             drawFitStr(g,(ti+1)+". "+tr.n+"  "+tr.w+"W "+tr.d+"D",24,186+ti*42,356,21,14,snap,"lbt"+ti);
           }
         }else{
-          g.setColor(0).setFont("Vector",20);drawStr(g,"No guest matches yet!",24,194,24);
-          g.setFont("Vector",17);drawStr(g,"Play Puffer Tac Toe on phone",24,230,22);
+          sf(g,0,20);drawStr(g,"No guest matches yet!",24,194,24);
+          fv(g,17);drawStr(g,"Play Puffer Tac Toe on phone",24,230,22);
         }
         pill(g,408,48,380,36,2,0,"DON'T PUFF! PEARLS",24,16,snap,"lbp");
         box(g,408,84,380,252,1,0);
-        g.setColor(3).setFont("Vector",15);drawStr(g,"REEF PEARL RECORD",420,94,20);
+        sf(g,3,15);drawStr(g,"REEF PEARL RECORD",420,94,20);
         g.setColor(0);
         drawFitStr(g,snap.bestPearls>0?(snap.bestPearls+" ("+snap.bestHolder+")"):"No pearls banked yet",420,116,356,22,14,snap,"lbpr");
-        g.setColor(3).setFont("Vector",15);drawStr(g,"TOP PEARL DIVERS",420,158,20);
+        sf(g,3,15);drawStr(g,"TOP PEARL DIVERS",420,158,20);
         var tp=snap.topPearls||[];
         if(tp.length){
           for(var pi=0;pi<tp.length;pi++){
@@ -1286,21 +1386,23 @@
             drawFitStr(g,(pi+1)+". "+pr.n+"  "+pr.p+" Pearls",420,186+pi*42,356,21,14,snap,"lbp"+pi);
           }
         }else{
-          g.setColor(0).setFont("Vector",20);drawStr(g,"No pearls banked yet!",420,194,24);
-          g.setFont("Vector",17);drawStr(g,"Sweep the reef on your phone",420,230,22);
+          sf(g,0,20);drawStr(g,"No pearls banked yet!",420,194,24);
+          fv(g,17);drawStr(g,"Sweep the reef on your phone",420,230,22);
         }
         drawSpriteInt(g,sprites,2,16,344,1.5,sliceY,sliceH,1,lut,snap);
         box(g,164,352,508,112,2,0);
-        g.setColor(0).setFont("Vector",24);drawStr(g,"CHALLENGE FUGU & PLAY!",182,364,28);
-        g.setFont("Vector",20);drawStr(g,APP_URL,182,398,24);
-        g.setFont("Vector",18);drawStr(g,"Hold BTN1 1s+ for scores",182,430,22);
+        sf(g,0,24);drawStr(g,"CHALLENGE FUGU & PLAY!",182,364,28);
+        fv(g,20);drawStr(g,APP_URL,182,398,24);
+        fv(g,18);drawStr(g,"Hold BTN1 1s+ for scores",182,430,22);
         drawQR(g,688,358,3);
       }else if(sc==="sleep"){
         drawSpriteInt(g,sprites,0,32,64,4,sliceY,sliceH,undefined,lut,snap);
-        g.setColor(0).setFont("Vector",30);drawStr(g,"FUGU REEF BADGE",416,44,36);
-        g.setFont("Vector",20);drawStr(g,"Scan to open Web App:",416,98,26);
+        sf(g,0,30);drawStr(g,"FUGU REEF BADGE",416,44,36);
+        fv(g,20);drawStr(g,"Scan to open Web App:",416,98,26);
         drawQR(g,416,138,6);
-        g.setColor(0).setFont("Vector",18);drawStr(g,APP_URL,416,358,24);
+        sf(g,0,18);drawStr(g,APP_URL,416,358,24);
+      }else if(sc==="swim"){
+        drawSpriteInt(g,sprites,0,384,64,4,sliceY,sliceH,undefined,lut,snap);
       }
     } finally {
       if (snap) snap._dstBuf = null;
@@ -1309,15 +1411,16 @@
     }
   }
 
-  var renderStartedAt = 0, renderTok = 0;
+  var rAt = 0, renderTok = 0;
 
   function pumpRender() {
     if (mode === "stopped" || !pendingJob) return;
-    if (renderBusy && renderStartedAt && (Date.now() - renderStartedAt > 60000)) {
+    if (renderBusy && rAt && (Date.now() - rAt > 60000)) {
       if (typeof Badge !== "undefined" && Badge._teardown) try { Badge._teardown(); } catch (e) {}
       renderTok += 1;
       renderBusy = false;
-      renderStartedAt = 0;
+      rKeep = false;
+      rAt = 0;
       curRenderScreen = null;
       curSnap = null;
       if (typeof Badge !== "undefined") Badge.epaperBusy = false;
@@ -1325,33 +1428,27 @@
     if (renderBusy) return;
     if (typeof Badge === "undefined" || typeof Badge.showRendering !== "function") return;
     if (Badge.epaperBusy) {
-      if (!renderRetryTimer) {
-        renderRetryTimer = setTimeout(function() {
-          renderRetryTimer = null;
-          pumpRender();
-        }, 250);
+      if (!rRetry) {
+        rRetry = setTimeout(function() { rRetry = null; pumpRender(); }, 250);
       }
       return;
     }
-    renderRetryTimer = clearT(renderRetryTimer);
+    rRetry = clearT(rRetry);
     var job = pendingJob;
     pendingJob = null;
     var myTok = ++renderTok;
     renderBusy = true;
-    renderStartedAt = Date.now();
+    rKeep = !!job.keepLeds;
+    rAt = Date.now();
     curRenderScreen = job.screen;
     ensureRenderLeds();
-    var snap = null;
+    var snap = null, snapMs = 0, memMin = null;
     curSnap = null;
-    var snapMs = 0;
-    var memMin = null;
     function sampleMemFree() {
       try {
         if (typeof process !== "undefined" && process.memory) {
           var m = process.memory();
-          if (m && typeof m.free === "number") {
-            if (memMin === null || m.free < memMin) memMin = m.free;
-          }
+          if (m && typeof m.free === "number" && (memMin === null || m.free < memMin)) memMin = m.free;
         }
       } catch (me) {}
     }
@@ -1362,37 +1459,26 @@
       snapMs = Math.round(Date.now() - tSnap0);
     } catch (snapErr) {
       recordFault("snap_err", snapErr);
-      lastRender = {
-        screen: job.screen,
-        totalMs: Math.round(Math.max(0, Date.now() - renderStartedAt)),
-        snapMs: Math.round(Math.max(0, Date.now() - renderStartedAt)),
-        initMs: 0, slicesMs: 0, maxSliceMs: 0, rdMs: 0, blMs: 0, spiMs: 0, updateMs: 0, sleepMs: 0,
-        slices: 0, memMin: memMin, ok: false
-      };
-      renderBusy = false;
-      renderStartedAt = 0;
-      curRenderScreen = null;
-      curSnap = null;
+      var tms = Math.round(Math.max(0, Date.now() - rAt));
+      lastRender = { screen: job.screen, totalMs: tms, snapMs: tms, initMs: 0, slicesMs: 0, maxSliceMs: 0, rdMs: 0, blMs: 0, spiMs: 0, updateMs: 0, sleepMs: 0, slices: 0, memMin: memMin, ok: false };
+      renderBusy = false; rKeep = false; rAt = 0; curRenderScreen = null; curSnap = null;
       if (!pendingJob && (ledKind === "render" || ledKind === "")) ledOff();
       return;
     }
     runGc();
     sampleMemFree();
     diagLog("render_start", job.screen);
-    var bandIdx = 0;
-    var faultShown = false;
-    var renderFailed = false;
-    var renderPreempted = false;
+    var bandIdx = 0, faultShown = false, renderFailed = false, renderPreempted = false;
     function recordLastRender(rdMs,blMs){
       if(renderPreempted)return;
-      var bt=(typeof Badge!=="undefined"&&Badge._timing)?Badge._timing:null,totalMs=Math.round(Math.max(0,Date.now()-renderStartedAt)),initMs=bt?Math.round(bt.initMs||0):0,slicesMs=bt?Math.round(bt.slicesMs||0):0,maxSliceMs=bt?Math.round(bt.maxSliceMs||0):0,spiMs=bt?Math.round(bt.spiMs||0):0,updateMs=bt?Math.round(bt.updateMs||0):0,sleepMs=bt?Math.round(bt.sleepMs||0):0;
+      var bt=(typeof Badge!=="undefined"&&Badge._timing)?Badge._timing:null,totalMs=Math.round(Math.max(0,Date.now()-rAt)),initMs=bt?Math.round(bt.initMs||0):0,slicesMs=bt?Math.round(bt.slicesMs||0):0,maxSliceMs=bt?Math.round(bt.maxSliceMs||0):0,spiMs=bt?Math.round(bt.spiMs||0):0,updateMs=bt?Math.round(bt.updateMs||0):0,sleepMs=bt?Math.round(bt.sleepMs||0):0;
       lastRender={screen:job.screen,totalMs:totalMs,snapMs:snapMs,initMs:initMs,slicesMs:slicesMs,maxSliceMs:maxSliceMs,rdMs:rdMs,blMs:blMs,spiMs:spiMs,updateMs:updateMs,sleepMs:sleepMs,slices:slicesDrawn,memMin:memMin,ok:!renderFailed};
       if(!renderFailed){var rInfo=job.screen+":"+totalMs+"m s"+slicesMs+" x"+maxSliceMs+" r"+rdMs+" b"+blMs+" u"+updateMs;if(rInfo.length>=48)rInfo=job.screen+":"+totalMs+"m s"+slicesMs+" x"+maxSliceMs+" u"+updateMs;diagLog("render_done",rInfo);}
     }
     function handleRenderFault(err){
       if(mode==="stopped")return Promise.resolve();
       if(err&&String(err.message||err).indexOf("render_preempted")>=0){renderPreempted=true;return Promise.resolve();}
-      renderFailed=true;Badge.epaperBusy=false;recordFault("render_err",err);
+      renderFailed=true;rKeep=false;Badge.epaperBusy=false;recordFault("render_err",err);
       if(!pendingJob&&!faultShown&&typeof Badge.showError==="function"){faultShown=true;try{return Promise.resolve(Badge.showError(err)).catch(function(){Badge.epaperBusy=false;});}catch(e2){Badge.epaperBusy=false;}}
       return Promise.resolve();
     }
@@ -1400,7 +1486,7 @@
       sampleMemFree();var rdMs=snap?Math.round(snap._rdMs||0):0,blMs=snap?Math.round(snap._blMs||0):0;snap=null;
       if(myTok!==renderTok)return;
       curSnap=null;
-      recordLastRender(rdMs,blMs);renderBusy=false;renderStartedAt=0;curRenderScreen=null;
+      recordLastRender(rdMs,blMs);renderBusy=false;rKeep=false;rAt=0;curRenderScreen=null;
       if(!pendingJob&&(ledKind==="render"||ledKind===""))ledOff();
       if(doFlush)flushLogRing(false);
       if(mode==="stopped")return;
@@ -1465,11 +1551,11 @@
             var gb = loadGuestbook();
             st.shakeCount += 1;
             var featNum = drawNextSingle(st, gb);
-            if (featNum === null) wJ("state.json", st);
+            if (featNum === null) wJ(ST_FN, st);
             startLedAnim("puff", { duration: 4000 });
             ledHoldUntil = Date.now() + 3800;
             modeSeq += 1;
-            var pJob = { screen: "puff", showLedProgress: 1, ledHue: "puff" };
+            var pJob = { screen: "puff", showLedProgress: 1 };
             if (typeof featNum === "number") pJob.featuredNum = featNum;
             enqueueRender(pJob);
             if (mode === "ble") touchBleIdle();
@@ -1498,10 +1584,10 @@
 
   function abortUpload() {
     upTimer = clearT(upTimer);
-    delete G.__FUGU_UPLOADING__;
-    if (!up) return false;
+    if (!up) { syncSlicePause(); return false; }
     var stale = up;
     up = null;
+    syncSlicePause();
     if (stale.name && (!stale.reusedSlot || (stale.written > 0 && stale.written < stale.size) || !inspectPhotoFile(stale.name))) {
       try { S.erase(stale.name); } catch (e) {}
     }
@@ -1516,7 +1602,7 @@
     ledOff();
     stopShakePoll();
     idleTimer = clearT(idleTimer);
-    btn1HoldTimer = clearT(btn1HoldTimer);
+    b1T = clearT(b1T);
     btn1Down = false;
     btn1LongFired = false;
     if (mode !== "ble") bleSleep();
@@ -1564,7 +1650,7 @@
       ambJob = { screen: "pair", pairNums: drawNextPair(st, gb) };
     } else {
       var sNum = drawNextSingle(st, gb);
-      if (sNum === null) wJ("state.json", st);
+      if (sNum === null) wJ(ST_FN, st);
       ambJob = { screen: "idle", stage: poseIdx % 3, quipIdx: poseIdx };
       if (typeof sNum === "number") ambJob.featuredNum = sNum;
     }
@@ -1621,7 +1707,7 @@
     ledHoldUntil = Date.now() + 4800;
     startShakePoll();
     touchBleIdle();
-    enqueueRender({ screen: "idle", stage: 0, showLedProgress: 1, ledHue: "ocean" });
+    enqueueRender({ screen: "idle", stage: 0, showLedProgress: 1 });
   }
 
   function touchBleIdle() {
@@ -1635,12 +1721,12 @@
       bleSleep();
       var st = loadState();
       st.ambientRemaining = ambCap();
-      wJ("state.json", st);
+      wJ(ST_FN, st);
       stepAmbientSleep();
     }, BLE_IDLE_MS);
   }
 
-  function activateHostSession() {
+  function touchHost() {
     if (mode === "stopped") return;
     if (up && (Date.now() - up.lastAt > UPLOAD_STALE_MS)) abortUpload();
     if (mode !== "ble") {
@@ -1669,11 +1755,11 @@
     var job;
     if (total >= 2) {
       var pairNums = drawNextPair(st, gb);
-      job = { screen: "pair", pairNums: pairNums, showLedProgress: withChase ? 1 : 0, ledHue: "ocean" };
+      job = { screen: "pair", pairNums: pairNums, showLedProgress: withChase ? 1 : 0 };
     } else {
       var sNum = drawNextSingle(st, gb);
-      if (sNum === null) wJ("state.json", st);
-      job = { screen: "idle", stage: stage, quipIdx: stage, showLedProgress: withChase ? 1 : 0, ledHue: "ocean" };
+      if (sNum === null) wJ(ST_FN, st);
+      job = { screen: "idle", stage: stage, quipIdx: stage, showLedProgress: withChase ? 1 : 0 };
       if (typeof sNum === "number") job.featuredNum = sNum;
     }
     enqueueRender(job);
@@ -1692,7 +1778,7 @@
     modeSeq += 1;
     startLedAnim("btn1_long", { duration: 1600 });
     ledHoldUntil = Date.now() + 1450;
-    enqueueRender({ screen: "leaderboard", showLedProgress: 1, ledHue: "btn1_long" });
+    enqueueRender({ screen: "leaderboard", showLedProgress: 1 });
     if (mode !== "ble") enterAwakeWindow();
     else touchBleIdle();
   }
@@ -1707,7 +1793,7 @@
       var now = Date.now();
       if (now - lastBtnMs < 250) return;
       lastBtnMs = now;
-      btn1HoldTimer = clearT(btn1HoldTimer);
+      b1T = clearT(b1T);
       if (!hasState) {
         btn1Down = false;
         btn1LongFired = false;
@@ -1717,8 +1803,8 @@
       }
       btn1Down = true;
       btn1LongFired = false;
-      btn1HoldTimer = setTimeout(function() {
-        btn1HoldTimer = null;
+      b1T = setTimeout(function() {
+        b1T = null;
         if (!btn1Down || mode === "stopped") return;
         btn1LongFired = true;
         diagLog("btn", "1L");
@@ -1726,7 +1812,7 @@
       }, 1000);
       return;
     }
-    btn1HoldTimer = clearT(btn1HoldTimer);
+    b1T = clearT(b1T);
     if (!btn1Down) {
       btn1LongFired = false;
       return;
@@ -1748,14 +1834,32 @@
     onBtn2();
   }
 
-  function isNonNegInt(v) {
+  function isInt(v) {
     return typeof v === "number" && isFinite(v) && Math.floor(v) === v && v >= 0;
   }
 
   function copyPairOpts(req, job) {
     if (req.qrTop !== undefined) job.qrTop = !!req.qrTop;
-    if (isNonNegInt(req.fuguSlot)) job.fuguSlot = req.fuguSlot % 5;
+    if (isInt(req.fuguSlot)) job.fuguSlot = req.fuguSlot % 5;
     if (req.flipX !== undefined) job.flipX = !!req.flipX;
+  }
+
+  function scanUsedSlots(gb) {
+    var used = {}, n = 0;
+    function mark(sl) {
+      if (typeof sl === "number" && sl >= 0 && sl < PPOOL && !used[sl]) { used[sl] = true; n += 1; }
+    }
+    for (var i = 0; i < gb.entries.length; i++) mark(gb.entries[i] && gb.entries[i].slot);
+    if (gb.archiveCount > 0) {
+      var a = rJ(ARCH);
+      if (Array.isArray(a)) for (var j = 0; j < a.length; j++) mark(a[j] && a[j].slot);
+    }
+    return { used: used, count: n };
+  }
+
+  function nak(o, r) {
+    print("\nNAK:" + o + ":" + r);
+    diagLog("wr_nak", o + ":" + r);
   }
 
   function rpc(req) {
@@ -1765,13 +1869,13 @@
       var id = req.id || 0;
       var op = req.op || "ping";
       if (op !== "led_fx") diagLog("rpc", op);
-      activateHostSession();
+      touchHost();
       if (op === "ping" || op === "get_state") {
         var fresh = loadState();
         var freshGb = loadGuestbook();
         emit({
           ok: true, id: id,
-          fw: (typeof process !== "undefined" && process.version) ? String(process.version) : "2v30",
+          fw: fwVer() || "2v30",
           appVersion: "2.0.0",
           mode: mode,
           booted: booted,
@@ -1790,13 +1894,13 @@
       }
       if (op === "get_guestbook") {
         var gbPage = loadGuestbook();
-        var off = isNonNegInt(req.offset) ? req.offset : 0;
-        var lim = isNonNegInt(req.limit) ? Math.min(req.limit, 25) : 16;
+        var off = isInt(req.offset) ? req.offset : 0;
+        var lim = isInt(req.limit) ? Math.min(req.limit, 25) : 16;
         var hotLen = gbPage.entries.length;
         var totalCount = hotLen + (gbPage.archiveCount || 0);
         var out = off < hotLen ? gbPage.entries.slice(off, off + lim) : [];
         if (out.length < lim && (off + out.length) >= hotLen && gbPage.archiveCount > 0) {
-          var arch = rJ("gb_archive.json");
+          var arch = rJ(ARCH);
           if (Array.isArray(arch)) {
             var archStart = Math.max(0, off - hotLen);
             var archSlice = arch.slice(archStart, archStart + (lim - out.length));
@@ -1812,45 +1916,33 @@
         return;
       }
       if (op === "set_pose") {
-        var jobSpec = null;
-        if (typeof req.screen === "string" && (req.screen === "idle" || req.screen === "pair" || req.screen === "puff" || req.screen === "sleep" || req.screen === "leaderboard")) {
-          if (req.screen === "pair") {
-            var stP = loadState(), gbP = loadGuestbook();
-            jobSpec = { screen: "pair", pairNums: drawNextPair(stP, gbP), showLedProgress: 1, ledHue: "ocean" };
-            copyPairOpts(req, jobSpec);
-          } else if (req.screen === "leaderboard") {
-            jobSpec = { screen: "leaderboard", showLedProgress: 1, ledHue: "btn1_long" };
-          } else if (req.screen === "puff") {
-            var stPf = loadState(), gbPf = loadGuestbook();
-            var featPf = (isNonNegInt(req.featuredNum) && req.featuredNum >= 1) ? req.featuredNum : drawNextSingle(stPf, gbPf);
-            jobSpec = { screen: "puff", showLedProgress: 1, ledHue: "puff" };
-            if (typeof featPf === "number") jobSpec.featuredNum = featPf;
-          } else {
-            jobSpec = {
-              screen: req.screen,
-              stage: isNonNegInt(req.stage) ? (req.stage % 3) : 0,
-              showLedProgress: req.screen !== "sleep" ? 1 : 0,
-              ledHue: "ocean"
-            };
-            if (req.screen === "idle" && isNonNegInt(req.featuredNum) && req.featuredNum >= 1) {
-              jobSpec.featuredNum = req.featuredNum;
-            }
-          }
+        var reqSc = typeof req.screen === "string" && (req.screen === "idle" || req.screen === "pair" || req.screen === "puff" || req.screen === "sleep" || req.screen === "leaderboard" || req.screen === "swim") ? req.screen : null;
+        var p = Number(req.pose || 0);
+        var scName = reqSc || (p === 3 ? "pair" : (p === 4 ? "puff" : (p === 5 ? "sleep" : "idle")));
+        var jobSpec;
+        if (scName === "pair") {
+          var stP = loadState(), gbP = loadGuestbook();
+          jobSpec = { screen: "pair", pairNums: drawNextPair(stP, gbP), showLedProgress: 1 };
+          copyPairOpts(req, jobSpec);
+        } else if (scName === "leaderboard") {
+          jobSpec = { screen: "leaderboard", showLedProgress: 1 };
+        } else if (scName === "puff") {
+          var stPf = loadState(), gbPf = loadGuestbook();
+          var featPf = (isInt(req.featuredNum) && req.featuredNum >= 1) ? req.featuredNum : drawNextSingle(stPf, gbPf);
+          jobSpec = { screen: "puff", showLedProgress: 1 };
+          if (typeof featPf === "number") jobSpec.featuredNum = featPf;
         } else {
-          var p = Number(req.pose || 0);
-          if (p === 3) {
-            var stP2 = loadState(), gbP2 = loadGuestbook();
-            jobSpec = { screen: "pair", pairNums: drawNextPair(stP2, gbP2), showLedProgress: 1, ledHue: "ocean" };
-            copyPairOpts(req, jobSpec);
-          } else if (p === 4) {
-            var stPf2 = loadState(), gbPf2 = loadGuestbook();
-            var featPf2 = (isNonNegInt(req.featuredNum) && req.featuredNum >= 1) ? req.featuredNum : drawNextSingle(stPf2, gbPf2);
-            jobSpec = { screen: "puff", showLedProgress: 1, ledHue: "puff" };
-            if (typeof featPf2 === "number") jobSpec.featuredNum = featPf2;
-          } else if (p === 5) {
-            jobSpec = { screen: "sleep", showLedProgress: 0 };
-          } else {
-            jobSpec = { screen: "idle", stage: isNonNegInt(p) ? (p % 3) : 0, showLedProgress: 1, ledHue: "ocean" };
+          var stg = reqSc ? (isInt(req.stage) ? (req.stage % 3) : 0) : (isInt(p) ? (p % 3) : 0);
+          jobSpec = { screen: scName, stage: stg, showLedProgress: (scName === "sleep" || scName === "swim") ? 0 : 1 };
+          if (scName === "idle" && isInt(req.featuredNum) && req.featuredNum >= 1) jobSpec.featuredNum = req.featuredNum;
+        }
+        if (req.keepLeds) { jobSpec.keepLeds = 1; jobSpec.showLedProgress = 0; }
+        if (req.ifChanged) {
+          var curSc = pendingJob ? pendingJob.screen : (curRenderScreen || (lastRender && lastRender.ok ? lastRender.screen : ""));
+          if (curSc === jobSpec.screen) {
+            if (jobSpec.keepLeds) { if (pendingJob) pendingJob.keepLeds = 1; else if (renderBusy) rKeep = true; }
+            emit({ ok: true, id: id, screen: jobSpec.screen, stage: jobSpec.stage || 0, skipped: 1 });
+            return;
           }
         }
         modeSeq += 1;
@@ -1860,6 +1952,11 @@
       }
       if (op === "led_fx") {
         var fxKind = String(req.kind || req.fx || "ble");
+        if (fxKind === "mem_seq") {
+          runMemSeq(String(req.s || "").slice(0, 64), isInt(req.seq) ? req.seq : 0);
+          emit({ ok: true, id: id, kind: fxKind, deferred: 0 });
+          return;
+        }
         startLedAnim(fxKind, req);
         emit({ ok: true, id: id, kind: fxKind });
         return;
@@ -1873,12 +1970,12 @@
           if (oc === "fugu") { stR.fuguWins += 1; if (entR) entR.tttLosses = (entR.tttLosses || 0) + 1; }
           else if (oc === "human") { stR.humanWins += 1; if (entR) entR.tttWins = (entR.tttWins || 0) + 1; }
           else if (oc === "draw") { stR.draws += 1; if (entR) entR.tttDraws = (entR.tttDraws || 0) + 1; }
-          if (isNonNegInt(req.fuguWins)) stR.fuguWins = req.fuguWins;
-          if (isNonNegInt(req.humanWins)) stR.humanWins = req.humanWins;
-          if (isNonNegInt(req.draws)) stR.draws = req.draws;
+          if (isInt(req.fuguWins)) stR.fuguWins = req.fuguWins;
+          if (isInt(req.humanWins)) stR.humanWins = req.humanWins;
+          if (isInt(req.draws)) stR.draws = req.draws;
         } else if (req.game === "dont-puff") {
           var pr = Number(req.pearls || 0);
-          if (isNonNegInt(pr) && pr <= 20) {
+          if (isInt(pr) && pr <= 20) {
             if (entR) entR.bestPearls = Math.max(entR.bestPearls || 0, pr);
             if (pr >= stR.bestPearls) {
               stR.bestPearls = pr;
@@ -1889,8 +1986,8 @@
             }
           }
         }
-        wJ("state.json", stR);
-        if (entR) wJ("guestbook.json", promoted.gb);
+        wJ(ST_FN, stR);
+        if (entR) wJ(GB_FN, promoted.gb);
         emit({ ok: true, id: id, state: stR, entry: entR || null, promoted: promoted.promoted });
         return;
       }
@@ -1901,41 +1998,41 @@
           var rPair = drawNextPair(stS, gbS);
           modeSeq += 1;
           var rJob = rPair.length >= 2
-            ? { screen: "pair", pairNums: rPair, showLedProgress: 1, ledHue: "ocean" }
-            : { screen: "idle", stage: 0, showLedProgress: 1, ledHue: "ocean" };
+            ? { screen: "pair", pairNums: rPair, showLedProgress: 1 }
+            : { screen: "idle", stage: 0, showLedProgress: 1 };
           if (rJob.screen === "pair") copyPairOpts(req, rJob);
           enqueueRender(rJob);
           emit({ ok: true, id: id, screen: rJob.screen, nums: rPair });
           return;
         }
-        var gNum = isNonNegInt(req.num) ? req.num : 0;
+        var gNum = isInt(req.num) ? req.num : 0;
         var promS = lookupEntry(gNum, req.name, true);
         if (!promS.entry) {
           emit({ ok: false, id: id, error: "guest not found" });
           return;
         }
         modeSeq += 1;
-        if (req.screen === "pair" || isNonNegInt(req.num2)) {
+        if (req.screen === "pair" || isInt(req.num2)) {
           var numsP = [promS.entry.num];
-          if (isNonNegInt(req.num2) && req.num2 !== promS.entry.num) numsP.push(req.num2);
-          var sgJob = { screen: "pair", pairNums: numsP, showLedProgress: 1, ledHue: "ocean" };
+          if (isInt(req.num2) && req.num2 !== promS.entry.num) numsP.push(req.num2);
+          var sgJob = { screen: "pair", pairNums: numsP, showLedProgress: 1 };
           copyPairOpts(req, sgJob);
           enqueueRender(sgJob);
           emit({ ok: true, id: id, screen: "pair", nums: numsP });
         } else {
-          enqueueRender({ screen: "idle", stage: isNonNegInt(req.stage) ? (req.stage % 3) : 0, featuredNum: promS.entry.num, showLedProgress: 1, ledHue: "ocean" });
+          enqueueRender({ screen: "idle", stage: isInt(req.stage) ? (req.stage % 3) : 0, featuredNum: promS.entry.num, showLedProgress: 1 });
           emit({ ok: true, id: id, screen: "idle", num: promS.entry.num });
         }
         return;
       }
       if (op === "del_guest") {
         var delNum = req.num;
-        if (!isNonNegInt(delNum) || delNum < 1) {
+        if (!isInt(delNum) || delNum < 1) {
           emit({ ok: false, id: id, error: "invalid guest num" });
           return;
         }
         var gbD = loadGuestbook();
-        var archD = gbD.archiveCount > 0 ? rJ("gb_archive.json") : null;
+        var archD = gbD.archiveCount > 0 ? rJ(ARCH) : null;
         if (!Array.isArray(archD)) archD = [];
         var removed = null;
         var hIdx = findIdxByKey(gbD.entries, delNum, "");
@@ -1953,11 +2050,11 @@
           return;
         }
         gbD.archiveCount = archD.length;
-        if (archD.length) wJ("gb_archive.json", archD);
-        else S.erase("gb_archive.json");
+        if (archD.length) wJ(ARCH, archD);
+        else S.erase(ARCH);
         if (req.restoreTotal && removed.num === gbD.totalVisitors) {
           gbD.totalVisitors = Math.max(0, gbD.totalVisitors - 1);
-          if (typeof removed.slot === "number" && removed.slot >= 0 && ((removed.slot + 1) % PHOTO_POOL) === (gbD.head % PHOTO_POOL)) {
+          if (typeof removed.slot === "number" && removed.slot >= 0 && ((removed.slot + 1) % PPOOL) === (gbD.head % PPOOL)) {
             gbD.head = removed.slot;
           }
         }
@@ -1979,8 +2076,8 @@
         stD.lastPair = stD.lastPair.filter(function(x) { return x !== delNum; });
         stD.singleDeck = stD.singleDeck.filter(function(x) { return x !== delNum; });
         if (stD.lastSingle === delNum) stD.lastSingle = null;
-        wJ("state.json", stD);
-        wJ("guestbook.json", gbD);
+        wJ(ST_FN, stD);
+        wJ(GB_FN, gbD);
         if (req.restoreTotal && erasedSlot && typeof S.compact === "function") {
           if (renderBusy || (typeof Badge !== "undefined" && Badge.epaperBusy)) {
             diagLog("compact_skip", "busy");
@@ -1992,9 +2089,9 @@
         if (!req.skipRender) {
           modeSeq += 1;
           if (gbCountD >= 2) {
-            enqueueRender({ screen: "pair", pairNums: drawNextPair(stD, gbD), showLedProgress: 1, ledHue: "ocean" });
+            enqueueRender({ screen: "pair", pairNums: drawNextPair(stD, gbD), showLedProgress: 1 });
           } else {
-            enqueueRender({ screen: "idle", stage: stD.ambientPose % 3, showLedProgress: 1, ledHue: "ocean" });
+            enqueueRender({ screen: "idle", stage: stD.ambientPose % 3, showLedProgress: 1 });
           }
         }
         emit({
@@ -2014,7 +2111,7 @@
       }
       if (op === "wr_start") {
         var sz = Number(req.size || 0);
-        if (!isNonNegInt(sz) || sz > MAX_UPLOAD) {
+        if (!isInt(sz) || sz > MAX_UPLOAD) {
           emit({ ok: false, id: id, error: "invalid upload size" });
           return;
         }
@@ -2025,102 +2122,53 @@
         var isEphemeral = !!req.ephemeral;
         var gbDir = loadGuestbook();
         var dSlot = -1;
-        var reusedSlot = false;
+        var reSlot = false;
         var minFree = MAX_UPLOAD + 24576;
         if (isEphemeral) {
           if (gbDir.entries.length + (gbDir.archiveCount || 0) >= MAX_ENTRIES) {
-            gbDir = null;
-            emit({ ok: false, id: id, error: "no_free_ephemeral_slot" });
-            return;
+            gbDir = null; emit({ ok: false, id: id, error: "no_free_ephemeral_slot" }); return;
           }
-          var eUsed = {};
-          var eActive = 0;
-          function markEphSlot(sl) {
-            if (typeof sl === "number" && sl >= 0 && sl < PHOTO_POOL && !eUsed[sl]) {
-              eUsed[sl] = true;
-              eActive += 1;
-            }
+          var eScan = scanUsedSlots(gbDir), eUsed = eScan.used;
+          if (eScan.count >= RING_SIZE) {
+            gbDir = null; emit({ ok: false, id: id, error: "no_free_ephemeral_slot" }); return;
           }
-          for (var ehi = 0; ehi < gbDir.entries.length; ehi++) markEphSlot(gbDir.entries[ehi] && gbDir.entries[ehi].slot);
-          if (gbDir.archiveCount > 0) {
-            var eArch = rJ("gb_archive.json");
-            if (Array.isArray(eArch)) {
-              for (var eai = 0; eai < eArch.length; eai++) markEphSlot(eArch[eai] && eArch[eai].slot);
-            }
-            eArch = null;
+          var eHead = ((gbDir.head || 0) % PPOOL + PPOOL) % PPOOL;
+          for (var esi = 0; esi < PPOOL; esi++) {
+            var eCand = (eHead + esi) % PPOOL;
+            if (!eUsed[eCand] && S.read("p_" + eCand + ".img", 0, 1) === undefined) { dSlot = eCand; break; }
           }
-          if (eActive >= RING_SIZE) {
-            gbDir = null;
-            emit({ ok: false, id: id, error: "no_free_ephemeral_slot" });
-            return;
-          }
-          var eHead = ((gbDir.head || 0) % PHOTO_POOL + PHOTO_POOL) % PHOTO_POOL;
-          for (var esi = 0; esi < PHOTO_POOL; esi++) {
-            var eCand = (eHead + esi) % PHOTO_POOL;
-            if (!eUsed[eCand] && S.read("p_" + eCand + ".img", 0, 1) === undefined) {
-              dSlot = eCand;
-              break;
+          if (dSlot < 0) {
+            for (var es2 = 0; es2 < PPOOL; es2++) {
+              var eCand2 = (eHead + es2) % PPOOL;
+              if (!eUsed[eCand2]) { dSlot = eCand2; break; }
             }
           }
           if (dSlot < 0) {
-            for (var es2 = 0; es2 < PHOTO_POOL; es2++) {
-              var eCand2 = (eHead + es2) % PHOTO_POOL;
-              if (!eUsed[eCand2]) {
-                dSlot = eCand2;
-                break;
-              }
-            }
-          }
-          if (dSlot < 0) {
-            gbDir = null;
-            emit({ ok: false, id: id, error: "no_free_ephemeral_slot" });
-            return;
+            gbDir = null; emit({ ok: false, id: id, error: "no_free_ephemeral_slot" }); return;
           }
           if (typeof S.getFree === "function" && S.getFree() < minFree) {
             if (typeof S.compact === "function") try { S.compact(); } catch (ce0) {}
             if (S.getFree() < minFree) {
-              gbDir = null;
-              emit({ ok: false, id: id, error: "no_free_ephemeral_slot" });
-              return;
+              gbDir = null; emit({ ok: false, id: id, error: "no_free_ephemeral_slot" }); return;
             }
           }
         }
         abortUpload();
         if (renderBusy && typeof Badge !== "undefined" && typeof Badge._abortSlice === "function" && Badge._abortSlice()) {
-          renderTok += 1;
-          renderBusy = false;
-          renderStartedAt = 0;
-          curRenderScreen = null;
-          curSnap = null;
-          pendingJob = null;
-          runGc();
+          renderTok += 1; renderBusy = false; rKeep = false;
+          rAt = 0; curRenderScreen = null; curSnap = null; pendingJob = null; runGc();
         }
-        if (!isEphemeral && isNonNegInt(req.editNum) && req.editNum >= 1) {
+        if (!isEphemeral && isInt(req.editNum) && req.editNum >= 1) {
           var existingEdit = lookupEntry(req.editNum, null, false).entry;
           if (existingEdit && typeof existingEdit.slot === "number" && existingEdit.slot >= 0) {
             dSlot = existingEdit.slot;
-            reusedSlot = true;
+            reSlot = true;
           }
         }
         var dirDirty = false;
-        if (!reusedSlot && !isEphemeral) {
-          var used = {};
-          var activePhotos = 0;
-          function markSlot(sl) {
-            if (typeof sl === "number" && sl >= 0 && sl < PHOTO_POOL && !used[sl]) {
-              used[sl] = true;
-              activePhotos += 1;
-            }
-          }
-          for (var hi = 0; hi < gbDir.entries.length; hi++) markSlot(gbDir.entries[hi] && gbDir.entries[hi].slot);
-          if (gbDir.archiveCount > 0) {
-            var archPre = rJ("gb_archive.json");
-            if (Array.isArray(archPre)) {
-              for (var ai = 0; ai < archPre.length; ai++) markSlot(archPre[ai] && archPre[ai].slot);
-            }
-            archPre = null;
-          }
-          for (var fs = 0; fs < PHOTO_POOL; fs++) {
+        if (!reSlot && !isEphemeral) {
+          var sc1 = scanUsedSlots(gbDir), used = sc1.used, activePhotos = sc1.count;
+          for (var fs = 0; fs < PPOOL; fs++) {
             if (!used[fs] && S.read("p_" + fs + ".img", 0, 1) !== undefined) {
               try { S.erase("p_" + fs + ".img"); } catch (oe) {}
             }
@@ -2131,40 +2179,21 @@
             if (capEv.kind === 1) dirDirty = true;
             activePhotos -= 1;
           }
-          var usedNow = {};
-          for (var ui = 0; ui < gbDir.entries.length; ui++) {
-            if (gbDir.entries[ui] && typeof gbDir.entries[ui].slot === "number" && gbDir.entries[ui].slot >= 0) {
-              usedNow[gbDir.entries[ui].slot] = true;
-            }
-          }
-          if (gbDir.archiveCount > 0) {
-            var archNow = rJ("gb_archive.json");
-            if (Array.isArray(archNow)) {
-              for (var ua = 0; ua < archNow.length; ua++) {
-                if (archNow[ua] && typeof archNow[ua].slot === "number" && archNow[ua].slot >= 0) {
-                  usedNow[archNow[ua].slot] = true;
-                }
-              }
-            }
-            archNow = null;
-          }
-          var headStart = ((gbDir.head || 0) % PHOTO_POOL + PHOTO_POOL) % PHOTO_POOL;
-          for (var stIdx = 0; stIdx < PHOTO_POOL; stIdx++) {
-            var cand = (headStart + stIdx) % PHOTO_POOL;
-            if (!usedNow[cand] && S.read("p_" + cand + ".img", 0, 1) === undefined) {
-              dSlot = cand;
-              break;
-            }
+          var usedNow = scanUsedSlots(gbDir).used;
+          var headStart = ((gbDir.head || 0) % PPOOL + PPOOL) % PPOOL;
+          for (var stIdx = 0; stIdx < PPOOL; stIdx++) {
+            var cand = (headStart + stIdx) % PPOOL;
+            if (!usedNow[cand] && S.read("p_" + cand + ".img", 0, 1) === undefined) { dSlot = cand; break; }
           }
           if (dSlot < 0) {
             dSlot = headStart;
             evictSlotOwners(gbDir, dSlot);
             dirDirty = true;
           }
-          if (dirDirty) wJ("guestbook.json", gbDir);
+          if (dirDirty) wJ(GB_FN, gbDir);
         }
         var dName = "p_" + dSlot + ".img";
-        if (!reusedSlot) S.erase(dName);
+        if (!reSlot) S.erase(dName);
         if (!isEphemeral && typeof S.getFree === "function" && S.getFree() < minFree) {
           if (typeof S.compact === "function") try { S.compact(); } catch (ce) {}
           var freeAfter = S.getFree();
@@ -2173,18 +2202,18 @@
             var freed = 0;
             var evDirty = false;
             while (freed < needed) {
-              var ev = freeOldestPhoto(gbDir, reusedSlot ? dSlot : -1);
+              var ev = freeOldestPhoto(gbDir, reSlot ? dSlot : -1);
               if (!ev) break;
               if (ev.kind === 1) evDirty = true;
               freed += ev.bytes;
             }
-            if (evDirty) wJ("guestbook.json", gbDir);
+            if (evDirty) wJ(GB_FN, gbDir);
             if (typeof S.compact === "function") try { S.compact(); } catch (ce2) {}
           }
         }
         gbDir = null;
-        up = { name: dName, slot: dSlot, reusedSlot: reusedSlot, ephemeral: isEphemeral, direct: 1, size: sz, written: 0, lastAt: Date.now() };
-        G.__FUGU_UPLOADING__ = 1;
+        up = { name: dName, slot: dSlot, reusedSlot: reSlot, ephemeral: isEphemeral, direct: 1, size: sz, written: 0, lastAt: Date.now() };
+        syncSlicePause();
         scheduleUpTimer();
         setUploadLeds(0, sz);
         emit({ ok: true, id: id, ready: true, slot: dSlot });
@@ -2192,43 +2221,43 @@
       }
       if (op === "fin_porthole") {
         upTimer = clearT(upTimer);
-        delete G.__FUGU_UPLOADING__;
         var sticker = null;
         if (req.sticker !== null && req.sticker !== undefined && req.sticker !== "") {
-          if (typeof req.sticker !== "string" || !Object.prototype.hasOwnProperty.call(STICKER_IDX, req.sticker)) {
+          if (typeof req.sticker !== "string" || !hasKey(STICKER_IDX, req.sticker)) {
+            syncSlicePause();
             emit({ ok: false, id: id, error: "invalid sticker" });
             return;
           }
           sticker = req.sticker;
         }
-        var isEdit = isNonNegInt(req.editNum) && req.editNum >= 1;
+        var isEdit = isInt(req.editNum) && req.editNum >= 1;
         var editMatch = isEdit ? lookupEntry(req.editNum, null, true) : { gb: null, entry: null };
         var editEnt = editMatch.entry;
         var slot = null;
         var rawLen = 0;
-        var reusedSlot = false;
+        var reSlot2 = false;
         var upEphemeral = !!(up && up.ephemeral) || !!req.ephemeral;
         if (!sticker) {
           if (req.keepPhoto && editEnt && typeof editEnt.slot === "number" && editEnt.slot >= 0 && inspectPhotoFile("p_" + editEnt.slot + ".img")) {
             slot = editEnt.slot;
-            reusedSlot = true;
+            reSlot2 = true;
             rawLen = 0;
             up = null;
-            delete G.__FUGU_UPLOADING__;
+            syncSlicePause();
             flushLogRing(false);
           } else {
             var hadUp = !!up;
             var wroteBytes = up ? up.written : 0;
-            slot = (up && typeof up.slot === "number") ? up.slot : (((loadGuestbook().head || 0) % PHOTO_POOL + PHOTO_POOL) % PHOTO_POOL);
-            reusedSlot = !!(up && up.reusedSlot);
+            slot = (up && typeof up.slot === "number") ? up.slot : (((loadGuestbook().head || 0) % PPOOL + PPOOL) % PPOOL);
+            reSlot2 = !!(up && up.reusedSlot);
             var pName = "p_" + slot + ".img";
             var pInfo = inspectPhotoFile(pName);
             var upOk = !!(up && up.written === MAX_UPLOAD && pInfo && pInfo.dim === 352);
             up = null;
-            delete G.__FUGU_UPLOADING__;
+            syncSlicePause();
             flushLogRing(false);
             if (!upOk) {
-              if (hadUp && (!reusedSlot || wroteBytes > 0)) S.erase(pName);
+              if (hadUp && (!reSlot2 || wroteBytes > 0)) S.erase(pName);
               ledOff();
               emit({ ok: false, id: id, error: "invalid porthole payload" });
               return;
@@ -2237,7 +2266,7 @@
           }
         } else {
           up = null;
-          delete G.__FUGU_UPLOADING__;
+          syncSlicePause();
           flushLogRing(false);
         }
 
@@ -2245,16 +2274,16 @@
         var cleanName = String(req.name || "Guest").slice(0, 14);
         var gb = editEnt ? editMatch.gb : loadGuestbook();
 
-        if (!sticker && !reusedSlot) {
+        if (!sticker && !reSlot2) {
           evictSlotOwners(gb, slot);
-          gb.head = (slot + 1) % PHOTO_POOL;
+          gb.head = (slot + 1) % PPOOL;
         }
 
         var resultNum = 0;
         if (editEnt) {
           if (sticker && typeof editEnt.slot === "number" && editEnt.slot >= 0) {
             S.erase("p_" + editEnt.slot + ".img");
-          } else if (!sticker && !reusedSlot && typeof editEnt.slot === "number" && editEnt.slot >= 0 && editEnt.slot !== slot) {
+          } else if (!sticker && !reSlot2 && typeof editEnt.slot === "number" && editEnt.slot >= 0 && editEnt.slot !== slot) {
             S.erase("p_" + editEnt.slot + ".img");
           }
           editEnt.name = cleanName;
@@ -2280,7 +2309,7 @@
           gb.entries.unshift(entry);
           if (gb.entries.length > RING_SIZE) {
             var overflow = gb.entries.splice(RING_SIZE);
-            var arch = rJ("gb_archive.json");
+            var arch = rJ(ARCH);
             if (!Array.isArray(arch)) arch = [];
             for (var oi = overflow.length - 1; oi >= 0; oi--) {
               arch.unshift(overflow[oi]);
@@ -2295,13 +2324,13 @@
               }
             }
             gb.archiveCount = arch.length;
-            if (arch.length) wJ("gb_archive.json", arch);
-            else S.erase("gb_archive.json");
+            if (arch.length) wJ(ARCH, arch);
+            else S.erase(ARCH);
             arch = null;
           }
           resultNum = gb.totalVisitors;
         }
-        wJ("guestbook.json", gb);
+        wJ(GB_FN, gb);
         var totalAfter = gb.entries.length + (gb.archiveCount || 0);
         modeSeq += 1;
         if (totalAfter >= 2) {
@@ -2309,9 +2338,9 @@
           for (var pi = 0; pi < gb.entries.length; pi++) {
             if (gb.entries[pi] && gb.entries[pi].num !== resultNum) { pNums.push(gb.entries[pi].num); break; }
           }
-          enqueueRender({ screen: "pair", pairNums: pNums, showLedProgress: 1, ledHue: "ocean" });
+          enqueueRender({ screen: "pair", pairNums: pNums, showLedProgress: 1 });
         } else {
-          enqueueRender({ screen: "idle", stage: 0, featuredNum: resultNum, showLedProgress: 1, ledHue: "ocean" });
+          enqueueRender({ screen: "idle", stage: 0, featuredNum: resultNum, showLedProgress: 1 });
         }
         emit({
           ok: true, id: id,
@@ -2334,63 +2363,25 @@
 
   function wr(offset, b64, expectedLen, expectedCrc) {
     try {
-      if (mode === "stopped" || !up) {
-        print("\nNAK:" + offset + ":no_up");
-        diagLog("wr_nak", offset + ":no_up");
-        return;
-      }
-      if (Date.now() - up.lastAt > UPLOAD_STALE_MS) {
-        abortUpload();
-        print("\nNAK:" + offset + ":stale");
-        diagLog("wr_nak", offset + ":stale");
-        return;
-      }
+      if (mode === "stopped" || !up) { nak(offset, "no_up"); return; }
+      if (Date.now() - up.lastAt > UPLOAD_STALE_MS) { abortUpload(); nak(offset, "stale"); return; }
       up.lastAt = Date.now();
-      if (offset === 0 || (offset & 4095) === 0) activateHostSession();
-      if (!isNonNegInt(offset)) {
-        print("\nNAK:" + offset + ":bad_off");
-        diagLog("wr_nak", offset + ":bad_off");
-        return;
-      }
-      if (typeof expectedLen === "number" && offset + expectedLen === up.written) {
-        print("\nACK:" + up.written);
-        return;
-      }
-      if (offset !== up.written) {
-        print("\nNAK:" + offset + ":seq");
-        diagLog("wr_nak", offset + ":seq");
-        return;
-      }
+      if (offset === 0 || (offset & 4095) === 0) touchHost();
+      if (!isInt(offset)) { nak(offset, "bad_off"); return; }
+      if (typeof expectedLen === "number" && offset + expectedLen === up.written) { print("\nACK:" + up.written); return; }
+      if (offset !== up.written) { nak(offset, "seq"); return; }
       var d = E.toUint8Array(atob(String(b64 || "")));
-      if (typeof expectedLen === "number" && d.length !== expectedLen) {
-        print("\nNAK:" + offset + ":len_" + d.length);
-        diagLog("wr_nak", offset + ":len_" + d.length);
-        return;
-      }
-      if (typeof expectedCrc === "number" && typeof E.CRC32 === "function" && E.CRC32(d) !== expectedCrc) {
-        print("\nNAK:" + offset + ":crc");
-        diagLog("wr_nak", offset + ":crc");
-        return;
-      }
+      if (typeof expectedLen === "number" && d.length !== expectedLen) { nak(offset, "len_" + d.length); return; }
+      if (typeof expectedCrc === "number" && typeof E.CRC32 === "function" && E.CRC32(d) !== expectedCrc) { nak(offset, "crc"); return; }
       var endOff = offset + d.length;
       var limit = Math.min(up.size, MAX_UPLOAD);
-      if (endOff > limit) {
-        print("\nNAK:" + offset + ":over");
-        diagLog("wr_nak", offset + ":over");
-        return;
-      }
-      var ok = offset === 0
-        ? S.write(up.name, d, 0, up.size)
-        : S.write(up.name, d, offset);
+      if (endOff > limit) { nak(offset, "over"); return; }
+      var ok = offset === 0 ? S.write(up.name, d, 0, up.size) : S.write(up.name, d, offset);
       if (!ok && offset === 0) {
         if (typeof S.compact === "function") try { S.compact(); } catch (ce) {}
         ok = S.write(up.name, d, 0, up.size);
       }
-      if (!ok) {
-        print("\nNAK:" + offset + ":write_false");
-        diagLog("wr_nak", offset + ":write_false");
-        return;
-      }
+      if (!ok) { nak(offset, "write_false"); return; }
       up.written = endOff;
       up.lastAt = Date.now();
       if (offset === 0 || endOff >= limit || (endOff % 768) < d.length) setUploadLeds(endOff, limit);
@@ -2407,14 +2398,15 @@
     modeSeq += 1;
     pendingJob = null;
     curSnap = null;
+    rKeep = false;
     upTimer = clearT(upTimer);
     if (up) abortUpload();
     delete G.__FUGU_UPLOADING__;
     flushLogRing(false);
     ledOff();
     idleTimer = clearT(idleTimer);
-    renderRetryTimer = clearT(renderRetryTimer);
-    btn1HoldTimer = clearT(btn1HoldTimer);
+    rRetry = clearT(rRetry);
+    b1T = clearT(b1T);
     btn1Down = false;
     btn1LongFired = false;
     stopShakePoll();
@@ -2435,7 +2427,7 @@
   }
 
   function start() {
-    var board = (typeof process !== "undefined" && process.env && process.env.BOARD) ? String(process.env.BOARD) : "";
+    var board = brdName();
     btnPressedState = (board === "EPAPER_BADGE");
     var btnEdge = btnPressedState ? "rising" : "falling";
     var bootBtn = G.__FUGU_BOOT_BTN__ || 0;
@@ -2456,7 +2448,11 @@
         watchIds.push(setWatch(hwBtn2, PIN_BTN2, { repeat: true, edge: btnEdge, debounce: btnDb }));
       }
       if (typeof NRF !== "undefined" && NRF.on) {
-        onNrfConnect = function() { bleConnected = true; activateHostSession(); };
+        onNrfConnect = function() {
+          bleConnected = true;
+          try { if (typeof Bluetooth !== "undefined" && Bluetooth.setConsole) Bluetooth.setConsole(); } catch (e) {}
+          touchHost();
+        };
         onNrfDisconnect = function() { bleConnected = false; abortUpload(); };
         NRF.on("connect", onNrfConnect);
         NRF.on("disconnect", onNrfDisconnect);
@@ -2500,7 +2496,11 @@
 
   function fx(kind, opts) {
     if (mode === "stopped") return;
-    activateHostSession();
+    touchHost();
+    if (kind === "mem_seq") {
+      runMemSeq(String((opts && opts.s) || "").slice(0, 64), isInt(opts && opts.seq) ? opts.seq : 0);
+      return;
+    }
     startLedAnim(kind, opts);
   }
 
@@ -2520,12 +2520,12 @@
     supportsTimedSleep: supportsTimedSleep,
     samePin: samePin,
     _teardown: teardown,
-    _touch: activateHostSession,
+    _touch: touchHost,
     d: function(id) { emit(G.FUGU._diag(id)); },
     s: function(id) { emit({ ok: true, id: id, hasFugu: true, status: G.FUGU._status(), errFlags: (typeof E !== "undefined" && E.getErrorFlags) ? E.getErrorFlags() : [] }); },
     _diag: function(id) {
       runGc();
-      activateHostSession();
+      touchHost();
       flushLogRing(false);
       ensureFlog();
       var free = null, files = null, mem = null, cause = "", pin = null, errFlags = [];
@@ -2544,8 +2544,8 @@
       return {
         ok: true,
         id: id,
-        fw: (typeof process !== "undefined" && process.version) ? String(process.version) : "",
-        board: (typeof process !== "undefined" && process.env && process.env.BOARD) ? String(process.env.BOARD) : "",
+        fw: fwVer(),
+        board: brdName(),
         mem: mem,
         free: free,
         files: files,
@@ -2575,11 +2575,11 @@
         lastFault: lastFault,
         bleConnected: bleConnected,
         idleTimerActive: !!idleTimer,
-        fw: (typeof process !== "undefined" && process.version) ? String(process.version) : "",
-        board: (typeof process !== "undefined" && process.env && process.env.BOARD) ? String(process.env.BOARD) : "",
+        fw: fwVer(),
+        board: brdName(),
         curRender: renderBusy ? {
           screen: curRenderScreen,
-          elapsedMs: renderStartedAt ? Math.round(Math.max(0, Date.now() - renderStartedAt)) : 0,
+          elapsedMs: rAt ? Math.round(Math.max(0, Date.now() - rAt)) : 0,
           slicesDone: bt ? (bt.slicesDone || 0) : slicesDrawn,
           slicesTotal: bt ? (bt.slicesTotal || 40) : 10,
           phase: bt ? (bt.phase || "") : "",

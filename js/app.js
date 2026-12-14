@@ -26,6 +26,7 @@ import {
   generateBrowserSpritesPack,
   getClosedClamSvg,
   getFuguSvg,
+  getMemoryBlockerSvg,
   getOpenClamPearlSvg,
   loadEinkPreviewTuning,
   loadFuguSprite,
@@ -36,7 +37,21 @@ import {
   smoothPreviewRgba,
   unpackEspruinoImage2Bit,
 } from "./epaper.js";
-import { DontPuffGame, PEARL_GOAL, PUFFER_COUNT, TicTacToeGame } from "./games.js";
+import {
+  DontPuffGame,
+  MEMORY_CORNER_COLORS,
+  MEMORY_GAP_MS,
+  MEMORY_STAGE_CORNER_COORDS,
+  MEMORY_STEP_MS,
+  MEMORY_SWIPE_STEP_MS,
+  PEARL_GOAL,
+  PUFFER_COUNT,
+  ReefMemoryGame,
+  TicTacToeGame,
+  encodeMemoryStep,
+  findNearestMemoryCorner,
+  isValidMemorySwipe,
+} from "./games.js";
 import {
   FATAL_CONSOLE_RE,
   compactBootCode,
@@ -58,12 +73,13 @@ import {
   pickPreferredCameraDevice,
 } from "./camera_utils.js";
 
-const ROUTES = ["hub", "guestbook", "tictactoe", "dont-puff", "install"];
+const ROUTES = ["hub", "guestbook", "tictactoe", "dont-puff", "memory", "install"];
 const ROUTE_TITLES = {
   hub: "Fugu Hub | Project Fugu E-Ink Badge",
   guestbook: "Fishbowl Guestbook | Project Fugu E-Ink Badge",
   tictactoe: "Puffer Tac Toe | Project Fugu E-Ink Badge",
   "dont-puff": "Don't Puff! | Project Fugu E-Ink Badge",
+  memory: "Reef Memory | Project Fugu E-Ink Badge",
   install: "Setup Badge | Project Fugu E-Ink Badge",
 };
 
@@ -87,6 +103,7 @@ const appState = {
   hasBadge: null,
   hasPolyfill: false,
   hasFugu: false,
+  connectFlashed: false,
   connectedLabel: "Disconnected",
   guestbook: [],
   guestbookCount: 0,
@@ -137,6 +154,17 @@ const appState = {
   dpFlagMode: false,
   dpHintIdx: null,
   dpHintReason: "",
+  memGame: new ReefMemoryGame(),
+  memSessionToken: 0,
+  memSeqId: 0,
+  memActiveSeqId: null,
+  memFallbackTimer: null,
+  memStartDelayTimer: null,
+  memRoundTimer: null,
+  memTrailTimer: null,
+  memLocalPlayTimers: [],
+  memEmbeddedSim: false,
+  memSimBridge: null,
   spritesPackCache: null,
   einkTuning: loadEinkPreviewTuning(),
   einkCalIndices: null,
@@ -304,6 +332,9 @@ function applyRoute(nextRoute, moveFocus = false) {
   if (route !== "guestbook") {
     stopCameraStream();
   }
+  if (route !== "memory") {
+    cancelMemoryPlayback();
+  }
 
   const updateDom = () => {
     document.title = ROUTE_TITLES[route] || "Project Fugu E-Ink Badge";
@@ -328,6 +359,7 @@ function applyRoute(nextRoute, moveFocus = false) {
     }
     if (route === "install") refreshInstallNotice();
     if (route === "tictactoe") renderTicTacToe();
+    if (route === "memory") renderMemoryUi();
     if (appState.transport && appState.transport.isConnected()) {
       if (route === "guestbook" && appState.guestbook.length === 0 && appState.hasFugu !== false && !isBadgeBusy()) {
         syncFromBadge().catch(() => {});
@@ -401,6 +433,7 @@ function updateTelemetryUi() {
   if (tttTally) tttTally.textContent = `Fugu ${ttt.fuguWins} • Humans ${ttt.humanWins} • Draws ${ttt.draws}`;
   const dpRecord = $("dp-record");
   if (dpRecord) dpRecord.textContent = `Best: ${dp.bestPearls} Pearls (${dp.bestHolder})`;
+  updateMemoryConnectionUi(isConn);
 }
 
 async function fetchBootCode() {
@@ -556,7 +589,7 @@ function installBrowserConsoleMonitor() {
   }
 }
 
-function fireLedFx(kind, opts = {}) {
+function fireLedFx(kind, opts = {}, deliveryOpts) {
   const transport = appState.transport;
   if (
     !transport ||
@@ -569,9 +602,21 @@ function fireLedFx(kind, opts = {}) {
   }
   if (typeof transport.sendLedFx === "function") {
     try {
-      return Promise.resolve(transport.sendLedFx(kind, opts)).catch(() => {});
-    } catch {
-      return Promise.resolve();
+      const p =
+        deliveryOpts !== undefined
+          ? transport.sendLedFx(kind, opts, deliveryOpts)
+          : transport.sendLedFx(kind, opts);
+      return Promise.resolve(p).catch((err) => {
+        if (deliveryOpts && deliveryOpts.coalesce === false) {
+          appendConsoleLine(`[led] ${kind} write failed: ${formatError(err)}`);
+        }
+        return false;
+      });
+    } catch (err) {
+      if (deliveryOpts && deliveryOpts.coalesce === false) {
+        appendConsoleLine(`[led] ${kind} write failed: ${formatError(err)}`);
+      }
+      return Promise.resolve(false);
     }
   }
   if (typeof transport.rpc === "function") {
@@ -1987,6 +2032,7 @@ function resetBadgeSessionState() {
   appState.hasBadge = null;
   appState.hasPolyfill = false;
   appState.hasFugu = false;
+  appState.connectFlashed = false;
   appState.diagData = null;
   appState.deviceLogText = "";
   appState.deviceLogStatus = null;
@@ -2006,6 +2052,10 @@ function resetBadgeSessionState() {
   appState.tttGame.draws = 0;
   appState.dpGame.bestPearls = 0;
   appState.dpGame.bestHolder = "Maya";
+  cancelMemoryPlayback();
+  appState.memGame.reset();
+  clearMemoryVisualFx();
+  renderMemoryUi();
   renderDiagnosticsUi();
 }
 
@@ -2134,6 +2184,8 @@ function attachTransport(transport, label) {
   appState.transportUnsub = transport.onEvent((ev) => {
     if (ev.type === "console") {
       appendConsoleLine(ev.line);
+    } else if (ev.type === "frame" && ev.data && ev.data.ev === "mem_done") {
+      handleMemoryBadgeDone(ev.data.seq);
     } else if (ev.type === "close" && appState.transport === transport) {
       appState.transportUnsub = null;
       appState.transport = null;
@@ -2150,10 +2202,16 @@ function attachTransport(transport, label) {
   renderDiagnosticsUi();
 }
 
-async function syncFromBadge() {
+async function syncFromBadge({ flashConnect = false } = {}) {
   const transport = appState.transport;
   if (!transport || !transport.isConnected()) return false;
   const isCurrent = () => appState.transport === transport && transport.isConnected();
+  const maybeFlashConnect = () => {
+    if (flashConnect && !appState.connectFlashed && isCurrent()) {
+      appState.connectFlashed = true;
+      fireLedFx("connect", { duration: 200 });
+    }
+  };
   const pullStateWithRetry = async () => {
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
@@ -2190,6 +2248,7 @@ async function syncFromBadge() {
       renderDiagnosticsUi();
       return false;
     }
+    maybeFlashConnect();
     return await pullStateWithRetry();
   } catch (probeErr) {
     if (!isCurrent()) return false;
@@ -2201,6 +2260,7 @@ async function syncFromBadge() {
       applyProbeMetadata(diag);
       renderDiagnosticsUi();
       if (diag && diag.hasFugu) {
+        maybeFlashConnect();
         return await pullStateWithRetry();
       }
       renderGuestbookLog();
@@ -2350,7 +2410,7 @@ async function connectPhysical(portMode, options = {}) {
       transport,
       portMode === "serial" ? "USB-C Serial" : "Web Bluetooth (Badge)"
     );
-    await syncFromBadge();
+    await syncFromBadge({ flashConnect: true });
     if (appState.transport === transport && transport.isConnected()) {
       announce(`Connected via ${appState.connectedLabel}`);
     }
@@ -5997,6 +6057,739 @@ function wireEvents() {
       copyEinkTuningJson();
     });
   }
+
+  wireMemoryEvents();
+}
+
+// -------------------------------------------------------------------------
+// Reef Memory (Interactive Badge LED Sequence Game & Simulator Bridge)
+// -------------------------------------------------------------------------
+const MEMORY_CORNER_POS = Object.freeze(
+  Object.fromEntries(
+    Object.entries(MEMORY_STAGE_CORNER_COORDS).map(([k, pt]) => [
+      k,
+      Object.freeze({
+        pctX: Number(((pt.x / 800) * 100).toFixed(2)),
+        pctY: Number(((pt.y / 480) * 100).toFixed(2)),
+        svgX: pt.x,
+        svgY: pt.y,
+      }),
+    ])
+  )
+);
+const MEMORY_MOUTH_POS = Object.freeze({ pctX: 54, pctY: 54 });
+const MEMORY_START_DELAY_MS = 1500;
+const MEMORY_ROUND_DELAY_MS = 950;
+
+function applyMemoryPaletteToDom() {
+  if (typeof document === "undefined") return;
+  for (const [corner, col] of Object.entries(MEMORY_CORNER_COLORS)) {
+    const btn = $(`mem-corner-${corner}`);
+    if (btn && btn.style && typeof btn.style.setProperty === "function") {
+      btn.style.setProperty("--orb-color", col.hex);
+      btn.style.setProperty("--orb-rgb", col.rgb.join(", "));
+    }
+  }
+  if (typeof document.querySelectorAll === "function") {
+    for (const swBtn of document.querySelectorAll(".mem-swipe-btn")) {
+      const fromCol = MEMORY_CORNER_COLORS[Number(swBtn.dataset?.swipeFrom)];
+      const toCol = MEMORY_CORNER_COLORS[Number(swBtn.dataset?.swipeTo)];
+      const dots = typeof swBtn.querySelectorAll === "function" ? swBtn.querySelectorAll(".mem-dot") : [];
+      if (fromCol && dots[0]?.style?.setProperty) dots[0].style.setProperty("--dot", fromCol.hex);
+      if (toCol && dots[1]?.style?.setProperty) dots[1].style.setProperty("--dot", toCol.hex);
+    }
+  }
+}
+
+function formatMemoryBlockerPhrase(creature) {
+  const clean = String(creature || "sea creature").trim();
+  const article = /^[aeiou]/i.test(clean) ? "An" : "A";
+  return `${article} ${clean}`;
+}
+
+function clearMemoryLocalTimers() {
+  for (const tid of appState.memLocalPlayTimers) {
+    clearTimeout(tid);
+  }
+  appState.memLocalPlayTimers = [];
+}
+
+function cancelMemoryPlayback() {
+  appState.memSessionToken += 1;
+  appState.memActiveSeqId = null;
+  if (appState.memStartDelayTimer) {
+    clearTimeout(appState.memStartDelayTimer);
+    appState.memStartDelayTimer = null;
+  }
+  if (appState.memFallbackTimer) {
+    clearTimeout(appState.memFallbackTimer);
+    appState.memFallbackTimer = null;
+  }
+  if (appState.memRoundTimer) {
+    clearTimeout(appState.memRoundTimer);
+    appState.memRoundTimer = null;
+  }
+  if (appState.memTrailTimer) {
+    clearTimeout(appState.memTrailTimer);
+    appState.memTrailTimer = null;
+  }
+  clearMemoryLocalTimers();
+}
+
+function setMemoryCornerLit(corner, lit) {
+  const btn = $(`mem-corner-${corner}`);
+  if (btn && btn.classList) btn.classList.toggle("is-lit", Boolean(lit));
+}
+
+function clearMemoryCornerLights() {
+  for (const c of [0, 3, 6, 9]) {
+    const btn = $(`mem-corner-${c}`);
+    if (btn && btn.classList) {
+      btn.classList.remove("is-lit");
+      btn.classList.remove("is-dragging");
+    }
+  }
+  const trail = $("mem-swipe-trail");
+  if (trail && trail.classList) trail.classList.remove("is-visible");
+}
+
+function clearMemoryVisualFx() {
+  clearMemoryCornerLights();
+  const fx = $("mem-fx-layer");
+  if (fx) fx.textContent = "";
+  const blocker = $("mem-blocker-wrap");
+  if (blocker) {
+    blocker.hidden = true;
+    blocker.textContent = "";
+    blocker.classList?.remove("is-blocking");
+  }
+  const fuguWrap = $("mem-fugu-wrap");
+  if (fuguWrap && fuguWrap.classList) {
+    fuguWrap.classList.remove("is-nibbling");
+    fuguWrap.classList.remove("is-pushed-right");
+  }
+}
+
+function showMemorySwipeTrail(from, to, durationMs = 420) {
+  const pA = MEMORY_CORNER_POS[from];
+  const pB = MEMORY_CORNER_POS[to];
+  const cA = MEMORY_CORNER_COLORS[from];
+  const cB = MEMORY_CORNER_COLORS[to];
+  const trail = $("mem-swipe-trail");
+  const grad = $("mem-swipe-grad");
+  const stopA = $("mem-grad-start");
+  const stopB = $("mem-grad-end");
+  if (!pA || !pB || !cA || !cB || !trail) return;
+  trail.setAttribute?.("x1", String(pA.svgX));
+  trail.setAttribute?.("y1", String(pA.svgY));
+  trail.setAttribute?.("x2", String(pB.svgX));
+  trail.setAttribute?.("y2", String(pB.svgY));
+  if (grad) {
+    grad.setAttribute?.("x1", String(pA.svgX));
+    grad.setAttribute?.("y1", String(pA.svgY));
+    grad.setAttribute?.("x2", String(pB.svgX));
+    grad.setAttribute?.("y2", String(pB.svgY));
+  }
+  if (stopA) stopA.setAttribute?.("stop-color", cA.hex);
+  if (stopB) stopB.setAttribute?.("stop-color", cB.hex);
+  trail.classList?.add("is-visible");
+  if (appState.memTrailTimer) {
+    clearTimeout(appState.memTrailTimer);
+    appState.memTrailTimer = null;
+  }
+  if (durationMs > 0) {
+    appState.memTrailTimer = setTimeout(() => {
+      appState.memTrailTimer = null;
+      trail.classList?.remove("is-visible");
+    }, durationMs);
+  }
+}
+
+const MEMORY_INVALID_SWIPE_MSG =
+  "Swipes only follow the left edge between neighboring corners, never across the open side. Try again!";
+
+function isMemoryBadgeActive(transport = appState.transport) {
+  return Boolean(transport && transport.isConnected() && !isBadgeBusy(transport));
+}
+
+function updateMemoryConnectionUi(isConn = Boolean(appState.transport && appState.transport.isConnected())) {
+  const note = $("mem-mode-note");
+  if (note) {
+    note.textContent = isConn
+      ? "Connected to badge: watch the physical LEDs on the badge (the web stage stays dark while the badge flashes)."
+      : "Standalone preview mode: no badge connected, so the pattern flashes on this stage. Connect a badge above to watch the physical badge LEDs instead.";
+  }
+}
+
+function updateMemoryLookOverlay(visible, subtitle = "Watch the LEDs blink...") {
+  const overlay = $("mem-look-overlay");
+  if (overlay) overlay.hidden = !visible;
+  const sub = $("mem-look-sub");
+  if (sub && subtitle) sub.textContent = subtitle;
+}
+
+function renderMemoryUi() {
+  const snap = appState.memGame.getSnapshot();
+  const rawConn = Boolean(appState.transport && appState.transport.isConnected());
+  const isConn = isMemoryBadgeActive();
+  const chip = $("mem-score-chip");
+  if (chip) chip.textContent = `Round ${snap.round} * Best ${snap.bestScore}`;
+
+  const startBtn = $("btn-mem-start");
+  if (startBtn) {
+    startBtn.textContent =
+      snap.status === "missed" ? "Play Again" : (snap.status === "idle" ? "Start Game" : "Restart Game");
+  }
+
+  const stage = $("mem-stage");
+  if (stage && stage.dataset) {
+    if (snap.status === "showing") {
+      stage.dataset.phase = isConn ? "watching-badge" : "watching-local";
+    } else {
+      stage.dataset.phase = snap.status;
+    }
+  }
+  updateMemoryLookOverlay(
+    snap.status === "showing" && isConn,
+    appState.memStartDelayTimer ? "Get ready..." : "Watch the LEDs blink..."
+  );
+
+  const inputOpen = snap.status === "awaiting_input";
+  if (typeof document !== "undefined" && typeof document.querySelectorAll === "function") {
+    for (const btn of document.querySelectorAll(".mem-swipe-btn")) {
+      btn.disabled = !inputOpen;
+    }
+    for (const cBtn of document.querySelectorAll(".mem-corner-btn")) {
+      cBtn.setAttribute?.("aria-disabled", inputOpen ? "false" : "true");
+    }
+  }
+
+  const statusEl = $("mem-status");
+  if (statusEl) {
+    if (snap.status === "idle") {
+      statusEl.textContent = "Press Start Game when ready! Watch the badge LEDs, then repeat the pattern below.";
+    } else if (snap.status === "showing") {
+      statusEl.textContent = isConn
+        ? `Round ${snap.round}: Watch the badge LEDs blink (${snap.sequenceLength} move${snap.sequenceLength === 1 ? "" : "s"})...`
+        : `Round ${snap.round}: Watch the glowing reef lights (${snap.sequenceLength} move${snap.sequenceLength === 1 ? "" : "s"})...`;
+    } else if (snap.status === "awaiting_input") {
+      statusEl.textContent = `Your turn! Replicate move ${snap.stepIndex + 1} of ${snap.sequenceLength} (tap a glowing corner or swipe along the left edge).`;
+    } else if (snap.status === "round_clear") {
+      statusEl.textContent = `Round ${snap.round} clear! Fugu ate every glowing bite. Preparing round ${snap.round + 1}...`;
+    } else if (snap.status === "missed" && snap.lastMiss) {
+      statusEl.textContent = `${formatMemoryBlockerPhrase(snap.lastMiss.creature)} blocked Fugu on round ${snap.round}. Final score: ${snap.score}. Press Play Again to retry!`;
+    }
+  }
+  updateMemoryConnectionUi(rawConn);
+}
+
+function animateMemoryEat(move) {
+  const stage = $("mem-stage");
+  const fx = $("mem-fx-layer");
+  if (!stage || !fx || typeof document === "undefined" || typeof document.createElement !== "function") return;
+  const pFrom = MEMORY_CORNER_POS[move.from];
+  const pTo = MEMORY_CORNER_POS[move.to];
+  const cFrom = MEMORY_CORNER_COLORS[move.from];
+  const cTo = MEMORY_CORNER_COLORS[move.to];
+  if (!pFrom || !pTo || !cFrom || !cTo) return;
+
+  const isSwipe = move.type === "swipe" && move.from !== move.to;
+  if (isSwipe) {
+    showMemorySwipeTrail(move.from, move.to, 420);
+  }
+  setMemoryCornerLit(move.to, true);
+  setTimeout(() => setMemoryCornerLit(move.to, false), 260);
+
+  const stageW = stage.clientWidth || 800;
+  const stageH = stage.clientHeight || 480;
+  const startPctX = isSwipe ? (pFrom.pctX + pTo.pctX) / 2 : pFrom.pctX;
+  const startPctY = isSwipe ? (pFrom.pctY + pTo.pctY) / 2 : pFrom.pctY;
+  const dx = ((MEMORY_MOUTH_POS.pctX - startPctX) / 100) * stageW;
+  const dy = ((MEMORY_MOUTH_POS.pctY - startPctY) / 100) * stageH;
+
+  const orb = document.createElement("span");
+  orb.className = "mem-food-orb is-eating";
+  orb.style?.setProperty("--from-x", `${startPctX}%`);
+  orb.style?.setProperty("--from-y", `${startPctY}%`);
+  orb.style?.setProperty("--dx", `${Math.round(dx)}px`);
+  orb.style?.setProperty("--dy", `${Math.round(dy)}px`);
+  orb.style?.setProperty("--orb-a", cFrom.hex);
+  orb.style?.setProperty("--orb-b", cTo.hex);
+  fx.appendChild(orb);
+  setTimeout(() => {
+    orb.remove?.();
+  }, 600);
+
+  const fuguWrap = $("mem-fugu-wrap");
+  if (fuguWrap && fuguWrap.classList) {
+    fuguWrap.classList.remove("is-nibbling");
+    void fuguWrap.offsetWidth;
+    fuguWrap.classList.add("is-nibbling");
+  }
+}
+
+function animateMemoryMiss(expectedOrActual, missColor, missCreature) {
+  const stage = $("mem-stage");
+  const fx = $("mem-fx-layer");
+  const blocker = $("mem-blocker-wrap");
+  const fuguWrap = $("mem-fugu-wrap");
+  const cornerIdx = expectedOrActual && MEMORY_CORNER_POS[expectedOrActual.from] ? expectedOrActual.from : 3;
+  const pStart = MEMORY_CORNER_POS[cornerIdx];
+  const cFood = MEMORY_CORNER_COLORS[cornerIdx] || MEMORY_CORNER_COLORS[0];
+
+  if (stage && fx && pStart && typeof document !== "undefined" && typeof document.createElement === "function") {
+    const stageW = stage.clientWidth || 800;
+    const orb = document.createElement("span");
+    orb.className = "mem-food-orb is-missed-drift";
+    orb.style?.setProperty("--from-x", `${pStart.pctX}%`);
+    orb.style?.setProperty("--from-y", `${pStart.pctY}%`);
+    orb.style?.setProperty("--dx", `${Math.round(stageW * 1.08)}px`);
+    orb.style?.setProperty("--dy", "-28px");
+    orb.style?.setProperty("--orb-a", cFood.hex);
+    orb.style?.setProperty("--orb-b", cFood.hex);
+    fx.appendChild(orb);
+    setTimeout(() => orb.remove?.(), 1050);
+  }
+
+  if (blocker) {
+    blocker.innerHTML = getMemoryBlockerSvg(missCreature, missColor.hex);
+    blocker.style?.setProperty("--blocker-glow", missColor.hex);
+    blocker.hidden = false;
+    blocker.classList?.remove("is-blocking");
+    void blocker.offsetWidth;
+    blocker.classList?.add("is-blocking");
+  }
+  if (fuguWrap && fuguWrap.classList) {
+    fuguWrap.classList.remove("is-nibbling");
+    fuguWrap.classList.remove("is-pushed-right");
+    void fuguWrap.offsetWidth;
+    fuguWrap.classList.add("is-pushed-right");
+  }
+}
+
+function finishMemoryPlayback(token) {
+  if (token !== appState.memSessionToken) return;
+  clearMemoryCornerLights();
+  if (appState.memFallbackTimer) {
+    clearTimeout(appState.memFallbackTimer);
+    appState.memFallbackTimer = null;
+  }
+  appState.memActiveSeqId = null;
+  appState.memGame.markReadyForInput();
+  renderMemoryUi();
+  announce("Your turn! Replicate the sequence.");
+}
+
+function handleMemoryBadgeDone(seq) {
+  if (appState.memActiveSeqId === null || Number(seq) !== appState.memActiveSeqId) return;
+  finishMemoryPlayback(appState.memSessionToken);
+}
+
+function playMemoryRound(token, { startDelayMs = 0, sendSwimPose = false } = {}) {
+  if (token !== appState.memSessionToken) return;
+  clearMemoryLocalTimers();
+  clearMemoryCornerLights();
+  if (appState.memStartDelayTimer) {
+    clearTimeout(appState.memStartDelayTimer);
+    appState.memStartDelayTimer = null;
+  }
+  if (appState.memFallbackTimer) {
+    clearTimeout(appState.memFallbackTimer);
+    appState.memFallbackTimer = null;
+  }
+
+  const encoded = appState.memGame.encodeForBadge();
+  const snap = appState.memGame.getSnapshot();
+  const transport = appState.transport;
+  const isConn = isMemoryBadgeActive(transport);
+  const delayMs = Math.max(0, Number(startDelayMs) || 0);
+
+  if (isConn) {
+    // Connected badge mode: keep web app quiet while badge LEDs flash!
+    // Fire swim e-ink pose non-blocking on round 1 using compact single-write RPC (<= 100 B).
+    if (sendSwimPose) {
+      transport
+        .rpc("set_pose", { screen: "swim", keepLeds: 1, ifChanged: 1 }, 2500, {
+          compact: Boolean(appState.hasFugu),
+        })
+        .catch(() => {});
+    }
+    const dispatchSeq = () => {
+      if (token !== appState.memSessionToken || appState.transport !== transport || !isMemoryBadgeActive(transport)) {
+        if (token === appState.memSessionToken && appState.memGame.status === "showing") {
+          cancelMemoryPlayback();
+          appState.memGame.reset();
+          renderMemoryUi();
+        }
+        return;
+      }
+      renderMemoryUi();
+      const seqId = ++appState.memSeqId;
+      appState.memActiveSeqId = seqId;
+      // Send compact non-coalescing FUGU.fx("mem_seq", ...) so transient cues cannot overwrite it.
+      void fireLedFx("mem_seq", { s: encoded.s, seq: seqId }, { coalesce: false });
+      const fallbackMs = encoded.durationMs + 500;
+      appState.memFallbackTimer = setTimeout(() => {
+        appState.memFallbackTimer = null;
+        handleMemoryBadgeDone(seqId);
+      }, fallbackMs);
+    };
+    if (delayMs > 0) {
+      appState.memStartDelayTimer = setTimeout(() => {
+        appState.memStartDelayTimer = null;
+        dispatchSeq();
+      }, delayMs);
+      renderMemoryUi();
+    } else {
+      dispatchSeq();
+    }
+    return;
+  }
+
+  renderMemoryUi();
+
+  // Disconnected standalone preview mode: animate on web stage (500ms tap / 750ms swipe + 500ms OFF).
+  let cursor = delayMs;
+  snap.sequence.forEach((step) => {
+    const isSwipe = step.type === "swipe" && step.from !== step.to;
+    const onMs = isSwipe ? MEMORY_SWIPE_STEP_MS : MEMORY_STEP_MS;
+    const startAt = cursor;
+    cursor += onMs + MEMORY_GAP_MS;
+    const tOn = setTimeout(() => {
+      if (token !== appState.memSessionToken) return;
+      clearMemoryCornerLights();
+      if (isSwipe) {
+        setMemoryCornerLit(step.from, true);
+        setMemoryCornerLit(step.to, true);
+        showMemorySwipeTrail(step.from, step.to, onMs);
+      } else {
+        setMemoryCornerLit(step.from, true);
+      }
+    }, startAt);
+    const tOff = setTimeout(() => {
+      if (token !== appState.memSessionToken) return;
+      clearMemoryCornerLights();
+    }, startAt + onMs);
+    appState.memLocalPlayTimers.push(tOn, tOff);
+  });
+  const tDone = setTimeout(() => {
+    if (token !== appState.memSessionToken) return;
+    finishMemoryPlayback(token);
+  }, cursor);
+  appState.memLocalPlayTimers.push(tDone);
+}
+
+function startMemoryGame() {
+  cancelMemoryPlayback();
+  clearMemoryVisualFx();
+  const token = appState.memSessionToken;
+  appState.memGame.start();
+  announce(
+    isMemoryBadgeActive()
+      ? "Reef Memory started. Look at the badge!"
+      : "Reef Memory started. Watch the glowing reef lights."
+  );
+  playMemoryRound(token, { startDelayMs: MEMORY_START_DELAY_MS, sendSwimPose: true });
+}
+
+function handleMemoryInput(move) {
+  if (appState.memGame.status !== "awaiting_input") return null;
+  const res = appState.memGame.submitInput(move);
+  if (!res.accepted) {
+    if (res.result === "invalid" && $("mem-status")) {
+      $("mem-status").textContent = MEMORY_INVALID_SWIPE_MSG;
+    }
+    return res;
+  }
+  const token = appState.memSessionToken;
+  if (res.result === "step_ok" || res.result === "round_clear") {
+    animateMemoryEat(res.move);
+    fireLedFx("mem_tap", { s: encodeMemoryStep(res.move) });
+    renderMemoryUi();
+    if (res.result === "round_clear") {
+      announce(`Round ${res.snapshot.round} complete!`);
+      appState.memRoundTimer = setTimeout(() => {
+        appState.memRoundTimer = null;
+        if (token !== appState.memSessionToken) return;
+        appState.memGame.nextRound();
+        void playMemoryRound(token, { startDelayMs: MEMORY_ROUND_DELAY_MS });
+      }, 850);
+    }
+    return res;
+  }
+  if (res.result === "miss") {
+    animateMemoryMiss(res.expected || res.actual, res.missColor, res.missCreature);
+    const [r, g, b] = res.missColor.rgb;
+    fireLedFx("mem_err", { r, g, b });
+    renderMemoryUi();
+    announce(`${formatMemoryBlockerPhrase(res.missCreature)} blocked Fugu on round ${res.snapshot.round}. Score ${res.snapshot.score}.`);
+    return res;
+  }
+  return res;
+}
+
+function resolveDirectionalSwipeTarget(fromCorner, dx, dy) {
+  const absX = Math.abs(dx);
+  const absY = Math.abs(dy);
+  const horizontal = absX >= absY;
+  if (fromCorner === 0) return horizontal && dx < 0 ? 3 : null;
+  if (fromCorner === 3) return horizontal ? (dx > 0 ? 0 : null) : (dy < 0 ? 6 : null);
+  if (fromCorner === 6) return horizontal ? (dx > 0 ? 9 : null) : (dy > 0 ? 3 : null);
+  if (fromCorner === 9) return horizontal && dx < 0 ? 6 : null;
+  return null;
+}
+
+function wireMemoryEvents() {
+  applyMemoryPaletteToDom();
+  const startBtn = $("btn-mem-start");
+  if (startBtn) {
+    startBtn.addEventListener("click", () => startMemoryGame());
+  }
+
+  if (typeof document !== "undefined" && typeof document.querySelectorAll === "function") {
+    for (const btn of document.querySelectorAll(".mem-swipe-btn")) {
+      btn.addEventListener("click", () => {
+        const from = Number(btn.dataset?.swipeFrom);
+        const to = Number(btn.dataset?.swipeTo);
+        handleMemoryInput({ type: "swipe", from, to });
+      });
+    }
+    for (const cBtn of document.querySelectorAll(".mem-corner-btn")) {
+      cBtn.addEventListener("click", (ev) => {
+        // Keyboard Enter/Space activation (ev.detail === 0); pointer gestures handle mouse/touch.
+        if (ev.detail === 0) {
+          const c = Number(cBtn.dataset?.corner);
+          handleMemoryInput({ type: "tap", from: c, to: c });
+        }
+      });
+    }
+  }
+
+  const stage = $("mem-stage");
+  if (!stage) return;
+  let drag = null;
+  const SWIPE_MIN_PX = 36;
+
+  const findStageCornerAtClient = (clientX, clientY) => {
+    if (typeof stage.getBoundingClientRect !== "function") return null;
+    const rect = stage.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) return null;
+    const sx = ((clientX - rect.left) / rect.width) * 800;
+    const sy = ((clientY - rect.top) / rect.height) * 480;
+    return findNearestMemoryCorner(sx, sy);
+  };
+
+  const findCornerUnderPoint = (clientX, clientY) => {
+    if (typeof document !== "undefined" && typeof document.elementFromPoint === "function") {
+      const hit = document.elementFromPoint(clientX, clientY);
+      const cornerEl = hit?.closest?.(".mem-corner-btn");
+      if (cornerEl) {
+        const val = Number(cornerEl.dataset?.corner);
+        if (Number.isInteger(val)) return val;
+      }
+    }
+    return findStageCornerAtClient(clientX, clientY);
+  };
+
+  stage.addEventListener("pointerdown", (ev) => {
+    if (appState.memGame.status !== "awaiting_input") return;
+    if (ev.pointerType === "mouse" && ev.button !== 0) return;
+    const cornerEl = ev.target?.closest?.(".mem-corner-btn");
+    let from = cornerEl ? Number(cornerEl.dataset?.corner) : NaN;
+    if (!Number.isInteger(from)) {
+      const snapped = findStageCornerAtClient(ev.clientX, ev.clientY);
+      if (snapped === null) return;
+      from = snapped;
+    }
+    drag = {
+      pointerId: ev.pointerId,
+      from,
+      startX: ev.clientX,
+      startY: ev.clientY,
+      previewTo: null,
+    };
+    const activeBtn = $(`mem-corner-${from}`);
+    activeBtn?.classList?.add("is-dragging");
+    if (typeof stage.setPointerCapture === "function") {
+      try { stage.setPointerCapture(ev.pointerId); } catch {}
+    }
+  });
+
+  stage.addEventListener("pointermove", (ev) => {
+    if (!drag || ev.pointerId !== drag.pointerId) return;
+    const dx = ev.clientX - drag.startX;
+    const dy = ev.clientY - drag.startY;
+    const dist = Math.hypot(dx, dy);
+    let target = null;
+    if (dist >= SWIPE_MIN_PX) {
+      const over = findCornerUnderPoint(ev.clientX, ev.clientY);
+      if (over !== null && over !== drag.from && isValidMemorySwipe(drag.from, over)) {
+        target = over;
+      } else {
+        target = resolveDirectionalSwipeTarget(drag.from, dx, dy);
+      }
+    }
+    if (target !== drag.previewTo) {
+      if (drag.previewTo !== null) setMemoryCornerLit(drag.previewTo, false);
+      drag.previewTo = target;
+      if (target !== null) {
+        setMemoryCornerLit(target, true);
+        showMemorySwipeTrail(drag.from, target, 0);
+      } else {
+        $("mem-swipe-trail")?.classList?.remove("is-visible");
+      }
+    }
+  });
+
+  const finishDrag = (ev, cancelled) => {
+    if (!drag || ev.pointerId !== drag.pointerId) return;
+    const active = drag;
+    drag = null;
+    clearMemoryCornerLights();
+    if (cancelled) return;
+    const dx = ev.clientX - active.startX;
+    const dy = ev.clientY - active.startY;
+    const dist = Math.hypot(dx, dy);
+    if (dist >= SWIPE_MIN_PX) {
+      const over = findCornerUnderPoint(ev.clientX, ev.clientY);
+      if (over !== null && over !== active.from) {
+        handleMemoryInput({ type: "swipe", from: active.from, to: over });
+        return;
+      }
+      const target = resolveDirectionalSwipeTarget(active.from, dx, dy);
+      if (target !== null) {
+        handleMemoryInput({ type: "swipe", from: active.from, to: target });
+      } else if ($("mem-status")) {
+        $("mem-status").textContent = MEMORY_INVALID_SWIPE_MSG;
+      }
+      return;
+    }
+    handleMemoryInput({ type: "tap", from: active.from, to: active.from });
+  };
+
+  stage.addEventListener("pointerup", (ev) => finishDrag(ev, false));
+  stage.addEventListener("pointercancel", (ev) => finishDrag(ev, true));
+}
+
+function isEmbeddedSimulatorMode() {
+  try {
+    const search =
+      typeof window !== "undefined" && window.location && typeof window.location.search === "string"
+        ? window.location.search
+        : "";
+    if (!search) return false;
+    const params = new URLSearchParams(search);
+    return params.get("sim") === "1" && Boolean(window.parent && window.parent !== window);
+  } catch {
+    return false;
+  }
+}
+
+function initEmbeddedSimulatorBridge() {
+  if (!isEmbeddedSimulatorMode()) return null;
+  const origin =
+    typeof window !== "undefined" && window.location && typeof window.location.origin === "string"
+      ? window.location.origin
+      : "";
+  if (!origin || origin === "null") return null;
+
+  appState.memEmbeddedSim = true;
+  document.body?.classList?.add("sim-embedded");
+
+  let activeConn = null;
+  let syncTimer = null;
+
+  const makeBridgeConnection = () => {
+    const listeners = { data: new Set(), close: new Set() };
+    const conn = {
+      isOpen: true,
+      on(ev, fn) {
+        if (listeners[ev]) listeners[ev].add(fn);
+      },
+      off(ev, fn) {
+        if (listeners[ev]) listeners[ev].delete(fn);
+      },
+      _emitData(payload) {
+        if (!conn.isOpen) return;
+        for (const fn of listeners.data) fn(payload);
+      },
+      write(data, cb) {
+        if (conn === activeConn && conn.isOpen) {
+          try {
+            window.parent.postMessage({ type: "fugu-sim-tx", payload: String(data) }, origin);
+          } catch {
+            // Ignore postMessage failure if parent closed.
+          }
+        }
+        if (cb) cb();
+        return Promise.resolve();
+      },
+      close() {
+        if (!conn.isOpen) return;
+        conn.isOpen = false;
+        const wasActive = conn === activeConn;
+        if (wasActive) {
+          activeConn = null;
+          try {
+            window.parent.postMessage({ type: "fugu-sim-detach" }, origin);
+          } catch {
+            // Ignore postMessage failure on teardown.
+          }
+        }
+        for (const fn of listeners.close) fn();
+        listeners.data.clear();
+        listeners.close.clear();
+      },
+    };
+    return conn;
+  };
+
+  const onParentMessage = (ev) => {
+    if (ev.origin !== origin || ev.origin === "null" || ev.source !== window.parent) return;
+    const data = ev.data;
+    if (!data || typeof data !== "object") return;
+    if (data.type === "fugu-sim-rx" && typeof data.payload === "string") {
+      activeConn?._emitData(data.payload);
+      return;
+    }
+    if (data.type === "fugu-sim-attached") {
+      const nextConn = makeBridgeConnection();
+      activeConn = nextConn;
+      const transport = createBadgeTransport({ customConnection: nextConn });
+      attachTransport(transport, "Simulator Bridge");
+      if (syncTimer) clearTimeout(syncTimer);
+      syncTimer = setTimeout(() => {
+        syncTimer = null;
+        if (appState.transport === transport && transport.isConnected()) {
+          syncFromBadge().catch(() => {});
+        }
+      }, 180);
+    }
+  };
+
+  const winRef = window;
+  winRef.addEventListener("message", onParentMessage);
+  try {
+    winRef.parent.postMessage({ type: "fugu-sim-ready" }, origin);
+  } catch {
+    // Ignore if parent frame is unavailable.
+  }
+
+  const handle = {
+    get connection() {
+      return activeConn;
+    },
+    destroy() {
+      if (syncTimer) {
+        clearTimeout(syncTimer);
+        syncTimer = null;
+      }
+      winRef?.removeEventListener?.("message", onParentMessage);
+      activeConn?.close();
+    },
+  };
+  appState.memSimBridge = handle;
+  return handle;
 }
 
 function initIconsAndStickers() {
@@ -6004,6 +6797,10 @@ function initIconsAndStickers() {
   $("hub-fugu-stage").innerHTML = getFuguSvg("cruising", {});
   $("ttt-fugu-avatar").innerHTML = getFuguSvg("champion", {});
   $("dp-fugu-avatar").innerHTML = getFuguSvg("professor", { flipX: true });
+  if ($("mem-fugu-avatar")) {
+    $("mem-fugu-avatar").innerHTML = getFuguSvg("cruising", { noBubbles: true });
+  }
+  applyMemoryPaletteToDom();
 
   const stickerGrid = $("sticker-grid");
   for (const st of REEF_STICKERS) {
@@ -6055,6 +6852,7 @@ async function init() {
   renderGuestbookLog();
   renderTicTacToe();
   renderDontPuff();
+  renderMemoryUi();
   syncEinkTuningControlsUi();
   syncEinkCalSlotOptions();
   renderEinkCalCacheList();
@@ -6062,6 +6860,7 @@ async function init() {
   renderEinkCalCanvas();
   updateTelemetryUi();
   wireEvents();
+  initEmbeddedSimulatorBridge();
   applyRoute(getActiveRouteFromHash(), false);
 
   try {
@@ -6119,6 +6918,7 @@ export {
   applyRoute,
   buildCalibrationSwatchIndices,
   buildDiagnosticsPayload,
+  cancelMemoryPlayback,
   captureLiveVideoToRaw,
   clearStoredProfile,
   connectPhysical,
@@ -6134,8 +6934,11 @@ export {
   getCachedBadgePhoto,
   handleDpCellClick,
   handleGuestbookSubmit,
+  handleMemoryBadgeDone,
+  handleMemoryInput,
   handleTttMove,
   init,
+  initEmbeddedSimulatorBridge,
   installBrowserConsoleMonitor,
   legacyCopyText,
   listCachedBadgePhotos,
@@ -6156,6 +6959,7 @@ export {
   renderEinkCalCanvas,
   renderGuestbookLog,
   renderGuestbookPreviewFromLatestIndices,
+  renderMemoryUi,
   renderTicTacToe,
   renderTopSessionAvatar,
   runConnectedSelfTest,
@@ -6165,6 +6969,7 @@ export {
   setTransferUiBusy,
   showChoiceDialog,
   startCamera,
+  startMemoryGame,
   stopCameraStream,
   syncEinkCalSlotOptions,
   syncEinkTuningControlsUi,

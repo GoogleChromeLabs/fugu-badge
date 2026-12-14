@@ -997,7 +997,10 @@ export function createBadgeTransport({
     }
     const id = nextRpcId++;
     const payload = toAsciiJson({ ...params, op, id });
-    const body = `!global.FUGU?print("\\x02{\\"id\\":${id},\\"ok\\":false,\\"err\\":\\"NO_FUGU\\"}\\x03"):FUGU.rpc(${payload})`;
+    const body =
+      opts && opts.compact
+        ? `global.FUGU&&FUGU.rpc(${payload})`
+        : `!global.FUGU?print("\\x02{\\"id\\":${id},\\"ok\\":false,\\"err\\":\\"NO_FUGU\\"}\\x03"):FUGU.rpc(${payload})`;
     const fullLine = `\x10${body}\n`;
     if (connectedMode === "serial" && fullLine.length > SERIAL_FALLBACK_THRESHOLD) {
       return withSerialStageLock(async () => {
@@ -1033,14 +1036,41 @@ export function createBadgeTransport({
     });
   }
 
-  function sendLedFx(kind, opts = {}) {
+  function formatLedFxCmd(fxKind, fxOpts) {
+    const body = `global.FUGU&&FUGU.fx(${toAsciiJson(fxKind)},${toAsciiJson(fxOpts)})`;
+    return { body, cmd: `\x10${body}\n` };
+  }
+
+  function writeLedFxCmd(body, cmd) {
+    if (connectedMode === "serial" && cmd.length > SERIAL_FALLBACK_THRESHOLD) {
+      return withSerialStageLock(async () => {
+        await stageSerialCommand(body, serialStageTimeout(writeTimeoutMs));
+        try {
+          await rawWrite(SERIAL_STAGE_EXEC_LINE);
+        } catch (err) {
+          await cleanupSerialStageQueue();
+          throw err;
+        }
+      });
+    }
+    return rawWrite(cmd);
+  }
+
+  function sendLedFx(kind, opts = {}, deliveryOpts = {}) {
     if (!conn || connectedMode === "disconnected" || transferBusy) {
       if (transferBusy) queuedLedFx = null;
       return Promise.resolve(false);
     }
+    const cleanKind = String(kind || "ble");
+    const cleanOpts = opts && typeof opts === "object" ? { ...opts } : {};
+    if (deliveryOpts && deliveryOpts.coalesce === false) {
+      queuedLedFx = null;
+      const { body, cmd } = formatLedFxCmd(cleanKind, cleanOpts);
+      return writeLedFxCmd(body, cmd).then(() => true);
+    }
     queuedLedFx = {
-      kind: String(kind || "ble"),
-      opts: opts && typeof opts === "object" ? { ...opts } : {},
+      kind: cleanKind,
+      opts: cleanOpts,
     };
     if (ledFxInFlight) {
       return Promise.resolve(true);
@@ -1054,8 +1084,8 @@ export function createBadgeTransport({
         ledFxInFlight = false;
         return Promise.resolve(false);
       }
-      const cmd = `\x10if(typeof FUGU!="undefined"&&FUGU.fx)FUGU.fx(${toAsciiJson(nextFx.kind)},${toAsciiJson(nextFx.opts)});\n`;
-      return rawWrite(cmd).then(
+      const { body, cmd } = formatLedFxCmd(nextFx.kind, nextFx.opts);
+      return writeLedFxCmd(body, cmd).then(
         () => {
           if (queuedLedFx && conn && connectedMode !== "disconnected" && !transferBusy) {
             return flushLedFx();
