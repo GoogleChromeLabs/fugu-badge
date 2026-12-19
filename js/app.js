@@ -47,7 +47,6 @@ import {
   PEARL_GOAL,
   PUFFER_COUNT,
   ReefMemoryGame,
-  TicTacToeGame,
   encodeMemoryStep,
   findNearestMemoryCorner,
   isValidMemorySwipe,
@@ -73,13 +72,12 @@ import {
   pickPreferredCameraDevice,
 } from "./camera_utils.js";
 
-const ROUTES = ["hub", "guestbook", "tictactoe", "dont-puff", "memory", "install"];
+const ROUTES = ["hub", "guestbook", "memory", "dont-puff", "install"];
 const ROUTE_TITLES = {
   hub: "Fugu Hub | Project Fugu E-Ink Badge",
   guestbook: "Fishbowl Guestbook | Project Fugu E-Ink Badge",
-  tictactoe: "Puffer Tac Toe | Project Fugu E-Ink Badge",
-  "dont-puff": "Don't Puff! | Project Fugu E-Ink Badge",
   memory: "Reef Memory | Project Fugu E-Ink Badge",
+  "dont-puff": "Don't Puff! | Project Fugu E-Ink Badge",
   install: "Setup Badge | Project Fugu E-Ink Badge",
 };
 
@@ -144,17 +142,13 @@ const appState = {
   selfTestReport: "",
   diagData: null,
   diagProbeIdx: 0,
-  tttGame: new TicTacToeGame({ fuguWins: 0, humanWins: 0, draws: 0, forkWindowRate: 0.75 }),
-  tttSyncedStart: false,
-  tttThinking: false,
-  tttMatchToken: 0,
-  tttAiTimer: null,
   dpGame: new DontPuffGame({ bestPearls: 0, bestHolder: "Maya" }),
   dpSyncedStart: false,
   dpFlagMode: false,
   dpHintIdx: null,
   dpHintReason: "",
-  memGame: new ReefMemoryGame(),
+  memGame: new ReefMemoryGame({ bestScore: 0, bestHolder: "Maya" }),
+  memScoreSynced: false,
   memSessionToken: 0,
   memSeqId: 0,
   memActiveSeqId: null,
@@ -327,12 +321,16 @@ async function showConfirmDialog({ title, message, confirmLabel = "Continue", ca
 }
 
 function applyRoute(nextRoute, moveFocus = false) {
+  const prevRoute = appState.route;
   const route = ROUTES.includes(nextRoute) ? nextRoute : "hub";
   appState.route = route;
   if (route !== "guestbook") {
     stopCameraStream();
   }
   if (route !== "memory") {
+    if (prevRoute === "memory") {
+      flushMemoryScoreToBadge();
+    }
     cancelMemoryPlayback();
   }
 
@@ -358,14 +356,10 @@ function applyRoute(nextRoute, moveFocus = false) {
       }
     }
     if (route === "install") refreshInstallNotice();
-    if (route === "tictactoe") renderTicTacToe();
     if (route === "memory") renderMemoryUi();
     if (appState.transport && appState.transport.isConnected()) {
       if (route === "guestbook" && appState.guestbook.length === 0 && appState.hasFugu !== false && !isBadgeBusy()) {
         syncFromBadge().catch(() => {});
-      } else if (route === "tictactoe" && !appState.tttSyncedStart && appState.tttGame.board.every((v) => v === null)) {
-        appState.tttSyncedStart = true;
-        fireLedFx("new_match");
       } else if (route === "dont-puff" && !appState.dpSyncedStart && appState.dpGame.status === "ready") {
         appState.dpSyncedStart = true;
         fireLedFx("new_match");
@@ -422,15 +416,15 @@ function updateTelemetryUi() {
       : "";
   }
 
-  const ttt = appState.tttGame.getSnapshot();
+  const mem = appState.memGame.getSnapshot();
   const dp = appState.dpGame.getSnapshot();
   const hubTally = $("hub-visitor-tally");
   if (hubTally) {
     hubTally.textContent =
-      `${appState.totalVisitors} visitors • ${ttt.fuguWins}-${ttt.humanWins}-${ttt.draws} XO • Best ${dp.bestPearls}`;
+      `${appState.totalVisitors} visitors • Best Memory ${mem.bestScore} • Best Pearls ${dp.bestPearls}`;
   }
-  const tttTally = $("ttt-tally");
-  if (tttTally) tttTally.textContent = `Fugu ${ttt.fuguWins} • Humans ${ttt.humanWins} • Draws ${ttt.draws}`;
+  const memChip = $("mem-score-chip");
+  if (memChip) memChip.textContent = `Round ${mem.round} * Best ${mem.bestScore}`;
   const dpRecord = $("dp-record");
   if (dpRecord) dpRecord.textContent = `Best: ${dp.bestPearls} Pearls (${dp.bestHolder})`;
   updateMemoryConnectionUi(isConn);
@@ -939,8 +933,8 @@ function updateProfileUi() {
     }
     if (topText) {
       topText.textContent = prof.pending
-        ? `Uploading profile: ${numTag}${prof.name} - play Tic Tac Toe or Don't Puff! now and scores will save automatically.`
-        : `Signed in as #${prof.num} ${prof.name} - Tic Tac Toe & Don't Puff! scores save to your badge profile.`;
+        ? `Uploading profile: ${numTag}${prof.name} - play Reef Memory or Don't Puff! now and scores will save automatically.`
+        : `Signed in as #${prof.num} ${prof.name} - Reef Memory & Don't Puff! scores save to your badge profile.`;
     }
     if (topSignin) topSignin.hidden = true;
     if (topProfile) topProfile.hidden = false;
@@ -1032,7 +1026,6 @@ function setActiveProfilePhoto(indices, { sticker = null } = {}) {
   }
   appState.activeProfileCanvas = null;
   renderTopSessionAvatar();
-  if (appState.route === "tictactoe") renderTicTacToe();
 }
 
 function resolveProfilePhotoIndices() {
@@ -1129,7 +1122,6 @@ function setActiveProfile(profile, editingEntry = null) {
     clearStoredProfile();
   }
   updateProfileUi();
-  if (appState.route === "tictactoe") renderTicTacToe();
 }
 
 function persistBadgePhotoCacheToStorage(storage = globalThis.localStorage) {
@@ -1499,7 +1491,6 @@ async function loadBadgePhotoCacheFromDb(idb = globalThis.indexedDB, storage = g
     renderGuestbookLog();
   }
   renderTopSessionAvatar();
-  if (appState.route === "tictactoe") renderTicTacToe();
   return loadedFromDb;
 }
 
@@ -1573,7 +1564,6 @@ function rememberBadgePhoto(slot, photoData, storage = globalThis.localStorage, 
   if (appState.activeProfile) {
     appState.activeProfileCanvas = null;
     renderTopSessionAvatar();
-    if (appState.route === "tictactoe") renderTicTacToe();
   }
   return record;
 }
@@ -1603,7 +1593,6 @@ function forgetCachedBadgePhoto(slot, storage = globalThis.localStorage, idb = g
     if (appState.activeProfile) {
       appState.activeProfileCanvas = null;
       renderTopSessionAvatar();
-      if (appState.route === "tictactoe") renderTicTacToe();
     }
   }
   return deleted;
@@ -1876,10 +1865,10 @@ function renderGuestbookLog() {
     nameEl.textContent = entry.name;
     head.appendChild(nameEl);
 
-    if (entry.tttWins > 0 || entry.bestPearls > 0) {
+    if (entry.bestMemory > 0 || entry.bestPearls > 0) {
       const stats = [];
-      if (entry.tttWins > 0) stats.push(`${entry.tttWins}W`);
-      if (entry.bestPearls > 0) stats.push(`${entry.bestPearls}p`);
+      if (entry.bestMemory > 0) stats.push(`${entry.bestMemory}M`);
+      if (entry.bestPearls > 0) stats.push(`${entry.bestPearls}P`);
       const statsEl = document.createElement("span");
       statsEl.className = "gb-entry-stats";
       statsEl.textContent = stats.join(", ");
@@ -2025,7 +2014,6 @@ function resetBadgeSessionState() {
     appState.activeProfilePhoto = null;
     appState.activeProfileCanvas = null;
     updateProfileUi();
-    if (appState.route === "tictactoe") renderTicTacToe();
   }
   appState.fwVersion = "";
   appState.boardName = "";
@@ -2041,18 +2029,12 @@ function resetBadgeSessionState() {
   appState.guestbook = [];
   appState.guestbookCount = 0;
   appState.totalVisitors = 0;
-  if (appState.tttAiTimer) {
-    clearTimeout(appState.tttAiTimer);
-    appState.tttAiTimer = null;
-  }
-  appState.tttThinking = false;
-  appState.tttMatchToken += 1;
-  appState.tttGame.fuguWins = 0;
-  appState.tttGame.humanWins = 0;
-  appState.tttGame.draws = 0;
   appState.dpGame.bestPearls = 0;
   appState.dpGame.bestHolder = "Maya";
   cancelMemoryPlayback();
+  appState.memScoreSynced = false;
+  appState.memGame.bestScore = 0;
+  appState.memGame.bestHolder = "Maya";
   appState.memGame.reset();
   clearMemoryVisualFx();
   renderMemoryUi();
@@ -2091,10 +2073,8 @@ function sanitizeGuestbookEntries(raw) {
       slot: Number.isInteger(obj && obj.slot) && obj.slot >= 0 && obj.slot < 32 ? obj.slot : null,
       sticker: rawSticker || null,
       evicted: Boolean(obj && obj.evicted),
+      bestMemory: isNonNegSafeInt(obj && obj.bestMemory) ? obj.bestMemory : 0,
       bestPearls: isNonNegSafeInt(obj && obj.bestPearls) ? obj.bestPearls : 0,
-      tttWins: isNonNegSafeInt(obj && obj.tttWins) ? obj.tttWins : 0,
-      tttLosses: isNonNegSafeInt(obj && obj.tttLosses) ? obj.tttLosses : 0,
-      tttDraws: isNonNegSafeInt(obj && obj.tttDraws) ? obj.tttDraws : 0,
     };
   });
 }
@@ -2129,9 +2109,21 @@ function applyBadgeStatePayload(info) {
     appState.guestbookCount = appState.guestbook.length;
   }
   if (info.state && typeof info.state === "object") {
-    appState.tttGame.fuguWins = isNonNegSafeInt(info.state.fuguWins) ? info.state.fuguWins : 0;
-    appState.tttGame.humanWins = isNonNegSafeInt(info.state.humanWins) ? info.state.humanWins : 0;
-    appState.tttGame.draws = isNonNegSafeInt(info.state.draws) ? info.state.draws : 0;
+    if (
+      Number.isInteger(info.state.bestMemory) &&
+      info.state.bestMemory >= 0 &&
+      info.state.bestMemory <= 99
+    ) {
+      appState.memGame.bestScore = info.state.bestMemory;
+      const cleanMemHolder =
+        typeof info.state.bestMemoryHolder === "string"
+          ? sanitizeAsciiText(info.state.bestMemoryHolder, 14)
+          : "";
+      appState.memGame.bestHolder = cleanMemHolder || "Maya";
+    } else {
+      appState.memGame.bestScore = 0;
+      appState.memGame.bestHolder = "Maya";
+    }
     if (
       Number.isInteger(info.state.bestPearls) &&
       info.state.bestPearls >= 0 &&
@@ -2148,7 +2140,6 @@ function applyBadgeStatePayload(info) {
   }
   if (appState.activeProfile) {
     renderTopSessionAvatar();
-    if (appState.route === "tictactoe") renderTicTacToe();
   }
 }
 
@@ -2666,7 +2657,6 @@ function applyEinkPreviewTuningUpdate(nextCfg) {
   renderEinkCalCanvas();
   renderGuestbookPreviewFromLatestIndices();
   renderTopSessionAvatar();
-  if (appState.route === "tictactoe") renderTicTacToe();
   return appState.einkTuning;
 }
 
@@ -3292,119 +3282,19 @@ function clearCellElement(el) {
   el.textContent = "";
 }
 
-function renderTicTacToe() {
-  const snap = appState.tttGame.getSnapshot();
-  const boardEl = $("ttt-board");
-  if (!boardEl) return;
-  const winSet = new Set(snap.winLine || []);
-  const cachedProfileCanvas = getCalibratedProfileCanvas();
-  const playerName = getActivePlayerName();
-
-  if (!boardEl.children || boardEl.children.length !== 9) {
-    clearCellElement(boardEl);
-    for (let i = 0; i < 9; i++) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "ttt-cell";
-      btn.dataset.idx = String(i);
-      btn.addEventListener("click", () => handleTttMove(i));
-      boardEl.appendChild(btn);
-    }
-  }
-
-  for (let i = 0; i < 9; i++) {
-    const r = Math.floor(i / 3) + 1;
-    const c = (i % 3) + 1;
-    const mark = snap.board[i];
-    const btn = boardEl.children[i];
-    if (!btn) continue;
-    if (mark) btn.dataset.mark = mark;
-    else delete btn.dataset.mark;
-    if (winSet.has(i)) btn.dataset.winning = "true";
-    else delete btn.dataset.winning;
-    btn.disabled = Boolean(mark) || snap.winner !== null || appState.tttThinking;
-    const markLabel =
-      mark === "X"
-        ? (cachedProfileCanvas ? `${playerName} (X)` : "X")
-        : (mark === "O" ? "Fugu (O)" : "Empty");
-    btn.setAttribute("aria-label", `Row ${r} Column ${c}: ${markLabel}`);
-
-    if (mark === "X") {
-      if (cachedProfileCanvas) {
-        if (btn.dataset.hasPhoto !== "true" || btn._paintedCanvas !== cachedProfileCanvas) {
-          clearCellElement(btn);
-          const cellCanvas = document.createElement("canvas");
-          cellCanvas.className = "ttt-profile-canvas";
-          cellCanvas.width = PORTHOLE_SIZE;
-          cellCanvas.height = PORTHOLE_SIZE;
-          cellCanvas.setAttribute("aria-hidden", "true");
-          blitProfileCanvasTo(cellCanvas, cachedProfileCanvas);
-          btn.appendChild(cellCanvas);
-          btn.dataset.hasPhoto = "true";
-          btn._paintedCanvas = cachedProfileCanvas;
-          btn._renderedMark = "X";
-        }
-      } else {
-        delete btn.dataset.hasPhoto;
-        btn._paintedCanvas = null;
-        if (btn._renderedMark !== "X" || btn.textContent !== "X" || btn.children.length > 0) {
-          clearCellElement(btn);
-          btn.textContent = "X";
-          btn._renderedMark = "X";
-        }
-      }
-    } else if (mark === "O") {
-      delete btn.dataset.hasPhoto;
-      btn._paintedCanvas = null;
-      if (btn._renderedMark !== "O" || !String(btn.innerHTML || "").includes("<svg")) {
-        clearCellElement(btn);
-        btn.innerHTML = getFuguSvg("cruising", { noBubbles: true, ariaHidden: true });
-        btn._renderedMark = "O";
-      }
-    } else {
-      delete btn.dataset.hasPhoto;
-      btn._paintedCanvas = null;
-      if (btn._renderedMark || btn.children.length > 0 || btn.innerHTML || btn.textContent) {
-        clearCellElement(btn);
-        btn._renderedMark = "";
-      }
-    }
-  }
-
-  let statusMsg = appState.tttThinking
-    ? "Fugu is thinking..."
-    : "Your move! Place X on any open coral square.";
-  let quote = appState.tttThinking
-    ? "\"Scanning the reef board for forks...\""
-    : "\"I'm a pufferfish, not a pushover. Go ahead, play X!\"";
-  if (snap.winner === "X") {
-    statusMsg = "You beat Fugu! Victory celebration synced to badge.";
-    quote = "\"Whoa! Well played, Reef Challenger!\"";
-  } else if (snap.winner === "O") {
-    statusMsg = "Fugu wins this round! Crowned tally saved to flash.";
-    quote = "\"Two forks, zero mercy! Rematch anytime.\"";
-  } else if (snap.winner === "DRAW") {
-    statusMsg = "Draw! Reef stalemate synced to badge.";
-    quote = "\"Clean defense! Neither fish blinked.\"";
-  }
-  if ($("ttt-status")) $("ttt-status").textContent = statusMsg;
-  if ($("ttt-fugu-quote")) $("ttt-fugu-quote").textContent = quote;
-  updateTelemetryUi();
-}
-
 function applyRecordedScoreResponse(res) {
   if (!res || typeof res !== "object") return;
   if (res.state) {
     if (appState.pendingScoreCount > 1) {
-      const prevF = appState.tttGame.fuguWins;
-      const prevH = appState.tttGame.humanWins;
-      const prevD = appState.tttGame.draws;
+      const prevMemBest = appState.memGame.bestScore;
+      const prevMemHolder = appState.memGame.bestHolder;
       const prevBest = appState.dpGame.bestPearls;
       const prevHolder = appState.dpGame.bestHolder;
       applyBadgeStatePayload({ state: res.state });
-      appState.tttGame.fuguWins = Math.max(prevF, appState.tttGame.fuguWins);
-      appState.tttGame.humanWins = Math.max(prevH, appState.tttGame.humanWins);
-      appState.tttGame.draws = Math.max(prevD, appState.tttGame.draws);
+      if (prevMemBest > appState.memGame.bestScore) {
+        appState.memGame.bestScore = prevMemBest;
+        appState.memGame.bestHolder = prevMemHolder;
+      }
       if (prevBest > appState.dpGame.bestPearls) {
         appState.dpGame.bestPearls = prevBest;
         appState.dpGame.bestHolder = prevHolder;
@@ -3459,7 +3349,10 @@ function syncGameScoreToBadge(payload, { ledFxKind = null, ledFxOpts = null } = 
       if (ledFxKind && !isBadgeBusy(transport)) {
         await fireLedFx(ledFxKind, ledFxOpts || {});
       }
-      const res = await transport.rpc("record_score", cleanPayload, undefined, { waitForTransfer: true });
+      const res = await transport.rpc("record_score", cleanPayload, undefined, {
+        waitForTransfer: true,
+        compact: Boolean(appState.hasFugu),
+      });
       if (appState.transport === transport) {
         applyRecordedScoreResponse(res);
       }
@@ -3472,58 +3365,6 @@ function syncGameScoreToBadge(payload, { ledFxKind = null, ledFxOpts = null } = 
   });
   appState.scoreSyncChain = task.catch(() => {});
   return task;
-}
-
-async function handleTttMove(idx) {
-  if (appState.tttThinking || appState.tttGame.winner !== null || appState.tttGame.board[idx] !== null) return;
-  const matchToken = appState.tttMatchToken;
-  appState.tttSyncedStart = true;
-
-  const snapAfterHuman = appState.tttGame.playHumanOnly(idx);
-  if (snapAfterHuman.winner !== null) {
-    renderTicTacToe();
-    const outcome = snapAfterHuman.winner === "X" ? "human" : "draw";
-    if (appState.transport && appState.transport.isConnected()) {
-      const prof = appState.activeProfile;
-      fireLedFx("turn_human", { cell: idx, outcome });
-      await syncGameScoreToBadge({
-        game: "ttt",
-        outcome,
-        num: prof && prof.num ? prof.num : undefined,
-        name: getActivePlayerName(),
-      });
-    }
-    return;
-  }
-
-  const thinkMs = 850 + Math.floor(Math.random() * 551);
-  appState.tttThinking = true;
-  renderTicTacToe();
-
-  if (appState.transport && appState.transport.isConnected()) {
-    fireLedFx("turn_human", { cell: idx, outcome: null });
-  }
-
-  appState.tttAiTimer = setTimeout(async () => {
-    appState.tttAiTimer = null;
-    if (matchToken !== appState.tttMatchToken) return;
-    appState.tttThinking = false;
-    const afterAi = appState.tttGame.playFuguTurn();
-    renderTicTacToe();
-    if (appState.transport && appState.transport.isConnected()) {
-      const outcome = afterAi.winner === "O" ? "fugu" : (afterAi.winner === "DRAW" ? "draw" : null);
-      fireLedFx("turn_fugu", { cell: afterAi.lastMove, outcome });
-      if (afterAi.winner !== null) {
-        const prof = appState.activeProfile;
-        await syncGameScoreToBadge({
-          game: "ttt",
-          outcome,
-          num: prof && prof.num ? prof.num : undefined,
-          name: getActivePlayerName(),
-        });
-      }
-    }
-  }, thinkMs);
 }
 
 function createNauticalBuoySvg(doc = typeof document !== "undefined" ? document : null) {
@@ -3993,7 +3834,7 @@ async function handleGuestbookSubmit(ev) {
   prog.hidden = false;
   prog.value = 10;
   $("gb-status").textContent =
-    `Uploading ${name} to badge... You're logged in and can play Tic Tac Toe or Don't Puff! while it finishes.`;
+    `Uploading ${name} to badge... You're logged in and can play Reef Memory or Don't Puff! while it finishes.`;
   try {
     const res = await transport.uploadGuestbookEntry({
       name,
@@ -4035,10 +3876,8 @@ async function handleGuestbookSubmit(ev) {
             slot: isSticker ? null : savedSlot,
             sticker: isSticker ? (res.sticker || appState.selectedSticker) : null,
             evicted: false,
+            bestMemory: appState.editingEntry?.bestMemory || 0,
             bestPearls: appState.editingEntry?.bestPearls || 0,
-            tttWins: appState.editingEntry?.tttWins || 0,
-            tttLosses: appState.editingEntry?.tttLosses || 0,
-            tttDraws: appState.editingEntry?.tttDraws || 0,
           }
         : null);
     if (isSticker && prevEditing && typeof prevEditing.slot === "number" && prevEditing.slot >= 0) {
@@ -4730,7 +4569,7 @@ async function runConnectedSelfTest(options = {}) {
     setStatus("Self-test Stage 3/7: Testing LED & input cues...");
     logStep("Stage 3/7: LED & Input Cues");
     try {
-      const ledKinds = ["new_match", "turn_human", "turn_fugu", "btn1", "btn1_long", "ble", "puff"];
+      const ledKinds = ["new_match", "mem_tap", "mem_err", "btn1", "btn1_long", "ble", "puff"];
       const ledTimings = [];
       for (const kind of ledKinds) {
         ensureConnected();
@@ -5075,9 +4914,9 @@ async function runConnectedSelfTest(options = {}) {
       }
     }
 
-    // Stage 6/7: Live Gameplay Scenarios (Puffer Tac Toe & Don't Puff!)
-    setStatus("Self-test Stage 6/7: Running live Puffer Tac Toe & Don't Puff! scenarios...");
-    logStep("Stage 6/7: Live Gameplay Scenarios (Puffer Tac Toe & Don't Puff!)");
+    // Stage 6/7: Live Gameplay Scenarios (Reef Memory & Don't Puff!)
+    setStatus("Self-test Stage 6/7: Running live Reef Memory & Don't Puff! scenarios...");
+    logStep("Stage 6/7: Live Gameplay Scenarios (Reef Memory & Don't Puff!)");
     if (
       typeof transport.snapshotBadgeScores !== "function" ||
       typeof transport.restoreBadgeScores !== "function"
@@ -5097,9 +4936,7 @@ async function runConnectedSelfTest(options = {}) {
         ensureConnected();
         const beforeInfo = await transport.rpc("get_state");
         const prevState = beforeInfo && beforeInfo.state && typeof beforeInfo.state === "object" ? beforeInfo.state : {};
-        const prevFuguWins = isNonNegSafeInt(prevState.fuguWins) ? prevState.fuguWins : 0;
-        const prevHumanWins = isNonNegSafeInt(prevState.humanWins) ? prevState.humanWins : 0;
-        const prevDraws = isNonNegSafeInt(prevState.draws) ? prevState.draws : 0;
+        const prevBestMemory = isNonNegSafeInt(prevState.bestMemory) ? prevState.bestMemory : 0;
         const prevBestPearls = isNonNegSafeInt(prevState.bestPearls) ? prevState.bestPearls : 0;
         const prevGbCount = isNonNegSafeInt(beforeInfo?.guestbookCount) ? beforeInfo.guestbookCount : null;
         const prevTotalVis = isNonNegSafeInt(beforeInfo?.totalVisitors) ? beforeInfo.totalVisitors : null;
@@ -5112,51 +4949,35 @@ async function runConnectedSelfTest(options = {}) {
         );
         ensureConnected();
 
-        // 6A: Isolated Puffer Tac Toe match (forkWindowRate: 0)
-        const simTtt = new TicTacToeGame({ forkWindowRate: 0 });
+        // 6A: Isolated Reef Memory run & score recording
+        const simMem = new ReefMemoryGame({ rng: () => 0 });
         await fireLedFx("new_match", { duration: 300 });
-        let tttMoves = 0;
-        while (simTtt.winner === null && tttMoves < 9) {
-          ensureConnected();
-          const cellIdx = simTtt.board.findIndex((v) => v === null);
-          if (cellIdx < 0) break;
-          const afterH = simTtt.playHumanOnly(cellIdx);
-          tttMoves += 1;
-          if (afterH.winner !== null) {
-            const ocH = afterH.winner === "X" ? "human" : "draw";
-            await fireLedFx("turn_human", { cell: cellIdx, outcome: ocH });
-            break;
-          }
-          await fireLedFx("turn_human", { cell: cellIdx, outcome: null });
-          const afterAi = simTtt.playFuguTurn();
-          tttMoves += 1;
-          const ocAi = afterAi.winner === "O" ? "fugu" : (afterAi.winner === "DRAW" ? "draw" : null);
-          await fireLedFx("turn_fugu", { cell: afterAi.lastMove, outcome: ocAi });
+        simMem.start();
+        simMem.markReadyForInput();
+        const memStep1 = simMem.sequence[0];
+        simMem.submitInput({ type: memStep1.type, from: memStep1.from, to: memStep1.to }, "SelfTest");
+        await fireLedFx("mem_tap", { s: encodeMemoryStep(memStep1) });
+        const testMemScore = simMem.score;
+        if (testMemScore <= 0) {
+          throw new Error("Simulated ReefMemoryGame run recorded 0 score");
         }
-        if (simTtt.winner === null) {
-          throw new Error("Simulated TicTacToeGame match did not reach a terminal outcome");
-        }
-        const tttOutcome = simTtt.winner === "O" ? "fugu" : (simTtt.winner === "X" ? "human" : "draw");
-        const tttRec = await transport.rpc("record_score", {
-          game: "ttt",
-          outcome: tttOutcome,
+        const memRec = await transport.rpc("record_score", {
+          game: "memory",
+          score: testMemScore,
+          bestMemoryHolder: "SelfTest",
           num: -1,
         });
         ensureConnected();
-        if (!tttRec || tttRec.ok === false) {
-          throw new Error("record_score(ttt) returned failure");
+        if (!memRec || memRec.ok === false) {
+          throw new Error("record_score(memory) returned failure");
         }
-        const tttSt = tttRec.state && typeof tttRec.state === "object" ? tttRec.state : {};
-        const expFugu = prevFuguWins + (tttOutcome === "fugu" ? 1 : 0);
-        const expHuman = prevHumanWins + (tttOutcome === "human" ? 1 : 0);
-        const expDraws = prevDraws + (tttOutcome === "draw" ? 1 : 0);
-        if (tttSt.fuguWins !== expFugu || tttSt.humanWins !== expHuman || tttSt.draws !== expDraws) {
-          throw new Error(
-            `TTT tally mismatch: got ${tttSt.fuguWins}-${tttSt.humanWins}-${tttSt.draws}, expected ${expFugu}-${expHuman}-${expDraws}`
-          );
+        const memSt = memRec.state && typeof memRec.state === "object" ? memRec.state : {};
+        const expectedMemBest = Math.max(prevBestMemory, testMemScore);
+        if (memSt.bestMemory !== expectedMemBest) {
+          throw new Error(`Reef Memory bestMemory mismatch: got ${memSt.bestMemory}, expected ${expectedMemBest}`);
         }
-        if (tttRec.entry !== null && tttRec.entry !== undefined) {
-          throw new Error("record_score(ttt, num:-1) unexpectedly modified a guestbook entry");
+        if (memRec.entry !== null && memRec.entry !== undefined) {
+          throw new Error("record_score(memory, num:-1) unexpectedly modified a guestbook entry");
         }
 
         // 6B: Isolated Don't Puff! pearl dive & bank
@@ -5208,7 +5029,7 @@ async function runConnectedSelfTest(options = {}) {
           throw new Error(`totalVisitors changed during Stage 6 (${prevTotalVis} -> ${afterInfo.totalVisitors})`);
         }
         stage6Ok = true;
-        stage6Detail = `ttt=${tttOutcome}(${tttMoves}m,tally=${expFugu}-${expHuman}-${expDraws}), dontPuff=${testPearls}p(best=${expectedBest}), gbUnchanged=true`;
+        stage6Detail = `memory=${testMemScore}(best=${expectedMemBest}), dontPuff=${testPearls}p(best=${expectedBest}), gbUnchanged=true`;
       } catch (err) {
         if (abortSignal && abortSignal.aborted) throw err;
         stage6Err = err;
@@ -5687,25 +5508,6 @@ function wireEvents() {
       appState.gbBusy = false;
       setTransferUiBusy(appState.installBusy || appState.diagBusy);
     }
-  });
-
-  // Tic Tac Toe
-  $("btn-ttt-reset").addEventListener("click", () => {
-    if (appState.tttAiTimer) {
-      clearTimeout(appState.tttAiTimer);
-      appState.tttAiTimer = null;
-    }
-    appState.tttThinking = false;
-    appState.tttMatchToken += 1;
-    appState.tttGame.reset();
-    if (appState.transport && appState.transport.isConnected()) {
-      appState.tttSyncedStart = true;
-      fireLedFx("new_match");
-    } else {
-      appState.tttSyncedStart = false;
-    }
-    renderTicTacToe();
-    announce("Started fresh Puffer Tac Toe match");
   });
 
   // Don't Puff
@@ -6448,7 +6250,7 @@ function playMemoryRound(token, { startDelayMs = 0, sendSwimPose = false } = {})
 
   renderMemoryUi();
 
-  // Disconnected standalone preview mode: animate on web stage (500ms tap / 750ms swipe + 500ms OFF).
+  // Disconnected standalone preview mode: animate on web stage (500ms tap / 1100ms swipe + 500ms OFF).
   let cursor = delayMs;
   snap.sequence.forEach((step) => {
     const isSwipe = step.type === "swipe" && step.from !== step.to;
@@ -6479,9 +6281,27 @@ function playMemoryRound(token, { startDelayMs = 0, sendSwimPose = false } = {})
   appState.memLocalPlayTimers.push(tDone);
 }
 
+function flushMemoryScoreToBadge() {
+  const score = appState.memGame ? appState.memGame.score : 0;
+  if (appState.memScoreSynced || !Number.isInteger(score) || score <= 0) return null;
+  const transport = appState.transport;
+  if (!transport || !transport.isConnected()) return null;
+  appState.memScoreSynced = true;
+  const prof = appState.activeProfile;
+  const holder = getActivePlayerName();
+  return syncGameScoreToBadge({
+    game: "memory",
+    score,
+    num: prof && prof.num ? prof.num : undefined,
+    name: holder,
+  });
+}
+
 function startMemoryGame() {
+  flushMemoryScoreToBadge();
   cancelMemoryPlayback();
   clearMemoryVisualFx();
+  appState.memScoreSynced = false;
   const token = appState.memSessionToken;
   appState.memGame.start();
   announce(
@@ -6494,7 +6314,8 @@ function startMemoryGame() {
 
 function handleMemoryInput(move) {
   if (appState.memGame.status !== "awaiting_input") return null;
-  const res = appState.memGame.submitInput(move);
+  const holder = getActivePlayerName();
+  const res = appState.memGame.submitInput(move, holder);
   if (!res.accepted) {
     if (res.result === "invalid" && $("mem-status")) {
       $("mem-status").textContent = MEMORY_INVALID_SWIPE_MSG;
@@ -6508,12 +6329,13 @@ function handleMemoryInput(move) {
     renderMemoryUi();
     if (res.result === "round_clear") {
       announce(`Round ${res.snapshot.round} complete!`);
+      const roundWaitMs = res.move.type === "swipe" ? Math.max(850, MEMORY_SWIPE_STEP_MS + 100) : 850;
       appState.memRoundTimer = setTimeout(() => {
         appState.memRoundTimer = null;
         if (token !== appState.memSessionToken) return;
         appState.memGame.nextRound();
         void playMemoryRound(token, { startDelayMs: MEMORY_ROUND_DELAY_MS });
-      }, 850);
+      }, roundWaitMs);
     }
     return res;
   }
@@ -6521,6 +6343,7 @@ function handleMemoryInput(move) {
     animateMemoryMiss(res.expected || res.actual, res.missColor, res.missCreature);
     const [r, g, b] = res.missColor.rgb;
     fireLedFx("mem_err", { r, g, b });
+    flushMemoryScoreToBadge();
     renderMemoryUi();
     announce(`${formatMemoryBlockerPhrase(res.missCreature)} blocked Fugu on round ${res.snapshot.round}. Score ${res.snapshot.score}.`);
     return res;
@@ -6795,7 +6618,6 @@ function initEmbeddedSimulatorBridge() {
 function initIconsAndStickers() {
   $("header-fugu-icon").innerHTML = getFuguSvg("cruising", { noBubbles: true });
   $("hub-fugu-stage").innerHTML = getFuguSvg("cruising", {});
-  $("ttt-fugu-avatar").innerHTML = getFuguSvg("champion", {});
   $("dp-fugu-avatar").innerHTML = getFuguSvg("professor", { flipX: true });
   if ($("mem-fugu-avatar")) {
     $("mem-fugu-avatar").innerHTML = getFuguSvg("cruising", { noBubbles: true });
@@ -6850,7 +6672,6 @@ async function init() {
   appState.photoCacheReadyPromise = loadBadgePhotoCacheFromDb().catch(() => 0);
   renderTopSessionAvatar();
   renderGuestbookLog();
-  renderTicTacToe();
   renderDontPuff();
   renderMemoryUi();
   syncEinkTuningControlsUi();
@@ -6929,6 +6750,7 @@ export {
   disconnectActiveTransport,
   findFatalConsoleError,
   fireLedFx,
+  flushMemoryScoreToBadge,
   forgetCachedBadgePhoto,
   formatError,
   getCachedBadgePhoto,
@@ -6936,7 +6758,6 @@ export {
   handleGuestbookSubmit,
   handleMemoryBadgeDone,
   handleMemoryInput,
-  handleTttMove,
   init,
   initEmbeddedSimulatorBridge,
   installBrowserConsoleMonitor,
@@ -6960,7 +6781,6 @@ export {
   renderGuestbookLog,
   renderGuestbookPreviewFromLatestIndices,
   renderMemoryUi,
-  renderTicTacToe,
   renderTopSessionAvatar,
   runConnectedSelfTest,
   setActiveProfile,

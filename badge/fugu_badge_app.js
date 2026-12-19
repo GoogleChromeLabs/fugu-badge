@@ -57,7 +57,8 @@
   var MEM_F = new Uint8Array([0,3,6,9,0,3,3,6,6,9]);
   var MEM_T = new Uint8Array([0,3,6,9,3,0,6,3,9,6]);
   var MEM_C = new Uint8Array([0,195,255, 155,85,255, 25,230,140, 175,238,26]);
-  var MEM_SW = 750;
+  var MEM_SW = 1100;
+  var MEM_ENV = [150, 120, 410, 120, 165, 330];
   var STICKER_KEYS = ["happy-fugu", "puffed-fugu", "starfish", "pearl-clam", "crab"];
   var STICKER_IDX = { "happy-fugu": 3, "puffed-fugu": 4, "starfish": 5, "pearl-clam": 6, "crab": 7 };
   function getQuip(i) {
@@ -252,9 +253,8 @@
     if (typeof st.ambientPose !== "number") st.ambientPose = 0;
     if (typeof st.ambientRemaining !== "number") st.ambientRemaining = ambCap();
     if (typeof st.shakeCount !== "number") st.shakeCount = 0;
-    if (typeof st.fuguWins !== "number") st.fuguWins = 0;
-    if (typeof st.humanWins !== "number") st.humanWins = 0;
-    if (typeof st.draws !== "number") st.draws = 0;
+    if (typeof st.bestMemory !== "number") st.bestMemory = 0;
+    if (!st.bestMemoryHolder) st.bestMemoryHolder = "Maya";
     if (typeof st.bestPearls !== "number") st.bestPearls = 0;
     if (!st.bestHolder) st.bestHolder = "Maya";
     if (!Array.isArray(st.pairDeck)) st.pairDeck = [];
@@ -507,22 +507,14 @@
     );
   }
 
-  function drawFinale(cu, modeKind) {
+  function drawFinale(cu) {
     var u = cu < 0 ? 0 : (cu > 1 ? 1 : cu);
     var tail = u > 0.76 ? (1 - u) / 0.24 : 1;
-    var i;
-    if (modeKind === "draw") {
-      var b2 = Math.sin(u * 6.2832);
-      var lv = (0.12 + 0.88 * b2 * b2) * tail * 0.84;
-      for (i = 0; i < 8; i++) setArcMix(i, i < 4 ? P_ICE : P_CORAL, 0, lv);
-      return;
-    }
-    var pal = modeKind === "fugu" ? P_CORAL : P_KELP;
     var c1 = (u * 11) % 8;
     var c2 = 7 - ((u * 9) % 8);
-    for (i = 0; i < 8; i++) {
+    for (var i = 0; i < 8; i++) {
       var w = Math.max(0.15, Math.min(1, Math.max(1 - Math.abs(i - c1) * 0.45, 1 - Math.abs(i - c2) * 0.45)));
-      setArcMix(i, pal, 1 - w, w * tail * 0.84);
+      setArcMix(i, P_KELP, 1 - w, w * tail * 0.84);
     }
   }
 
@@ -564,46 +556,64 @@
     }
   }
 
-  function drawMemStep(ch, sub) {
+  function gm(x) {
+    return x <= 0 ? 0 : (x >= 256 ? 256 : (x * x) >> 8);
+  }
+
+  function parseMemEnv(p) {
+    if (!Array.isArray(p) || (p.length !== 5 && p.length !== 6)) return { e: MEM_ENV, tot: MEM_SW };
+    var fi = isInt(p[0]) ? Math.min(1500, p[0]) : MEM_ENV[0];
+    var si = isInt(p[1]) ? Math.min(1000, p[1]) : MEM_ENV[1];
+    var ds = isInt(p[2]) ? Math.min(3000, p[2]) : MEM_ENV[2];
+    var so = isInt(p[3]) ? Math.min(1000, p[3]) : MEM_ENV[3];
+    var fo = isInt(p[4]) ? Math.max(20, Math.min(1500, p[4])) : MEM_ENV[4];
+    var fl = p.length === 6 && isInt(p[5]) ? Math.max(20, Math.min(1500, p[5])) : fo;
+    var tot = Math.max(150, Math.min(5000, ds + 3 * so + fl));
+    return { e: [fi, si, ds, so, fo, fl], tot: tot };
+  }
+
+  function drawMemStep(ch, sub, env, lin, td) {
     var mi = MEM_K.indexOf(ch);
     if (mi < 0) return false;
-    var lf = MEM_F[mi], lt = MEM_T[mi];
-    if (lf === lt) {
-      setLedPx(lf, (MEM_C[lf] * 210) >> 8, (MEM_C[lf + 1] * 210) >> 8, (MEM_C[lf + 2] * 210) >> 8);
-      return false;
-    }
-    var dir = lt > lf ? 1 : -1;
-    function putQ(q, w) {
-      if (w <= 0) return;
-      setLedPx(
-        lf + q * dir,
-        ((MEM_C[lf] + Math.floor(((MEM_C[lt] - MEM_C[lf]) * q) / 3)) * w) >> 8,
-        ((MEM_C[lf + 1] + Math.floor(((MEM_C[lt + 1] - MEM_C[lf + 1]) * q) / 3)) * w) >> 8,
-        ((MEM_C[lf + 2] + Math.floor(((MEM_C[lt + 2] - MEM_C[lf + 2]) * q) / 3)) * w) >> 8
-      );
-    }
-    var pos = sub <= 60 ? 0 : (sub >= 690 ? 768 : Math.floor(((sub - 60) * 768) / 630));
-    var seg = pos >> 8, f = pos & 255;
-    if (seg >= 3) {
-      putQ(3, 210);
-    } else {
-      putQ(seg, ((256 - f) * 210) >> 8);
-      if (f > 0) putQ(seg + 1, (f * 210) >> 8);
+    var lf = MEM_F[mi], lt = MEM_T[mi], tap = lf === lt;
+    var ev = env || MEM_ENV;
+    var fi = tap ? 60 : ev[0], si = tap ? 0 : ev[1], ds = tap ? (td || 500) - 110 : ev[2], so = tap ? 0 : ev[3], fo = tap ? 110 : ev[4], flt = tap ? 110 : (ev[5] || fo);
+    var dir = tap ? 0 : (lt > lf ? 1 : -1), cnt = tap ? 1 : 4;
+    for (var q = 0; q < cnt; q++) {
+      var fq = q === 3 ? flt : fo;
+      var t0 = q * si, t2 = ds + q * so, t3 = t2 + fq;
+      if (sub >= t0 && sub < t3) {
+        var fl = q === 0 ? (lin ? 16 : 64) : 0;
+        var upX = fi > 0 ? (sub < t0 + fi ? fl + Math.floor(((256 - fl) * (sub - t0)) / fi) : 256) : 256;
+        var dnX = sub >= t2 ? (fq > 0 ? Math.floor((256 * (t3 - sub)) / fq) : 0) : 256;
+        var x = upX < dnX ? upX : dnX;
+        var g2 = lin ? (x <= 0 ? 0 : (x >= 256 ? 256 : x)) : gm(x);
+        var w = (g2 * 210) >> 8;
+        if (w > 0) {
+          setLedPx(
+            lf + q * dir,
+            ((MEM_C[lf] + Math.floor(((MEM_C[lt] - MEM_C[lf]) * q) / 3)) * w + 128) >> 8,
+            ((MEM_C[lf + 1] + Math.floor(((MEM_C[lt + 1] - MEM_C[lf + 1]) * q) / 3)) * w + 128) >> 8,
+            ((MEM_C[lf + 2] + Math.floor(((MEM_C[lt + 2] - MEM_C[lf + 2]) * q) / 3)) * w + 128) >> 8
+          );
+        }
+      }
     }
     return true;
   }
 
-  function runMemSeq(s, seqNum) {
+  function runMemSeq(s, seqNum, envArg, curveArg) {
     stopLedAnim();
     ledTimer = clearT(ledTimer);
     if (typeof Badge === "undefined" || mode === "stopped") return;
     var len = s.length;
     if (!len) { finishLedCue("mem_seq"); emit({ ev: "mem_done", seq: seqNum }); return; }
     diagLog("led", "mem_seq");
+    var mEnv = parseMemEnv(envArg), mLin = curveArg === 1;
     var t0 = Date.now(), total = 0, done = false;
     var ons = new Uint16Array(len);
     for (var si = 0; si < len; si++) {
-      var onMs = MEM_K.indexOf(s.charAt(si)) >= 4 ? MEM_SW : 500;
+      var onMs = MEM_K.indexOf(s.charAt(si)) >= 4 ? mEnv.tot : 500;
       ons[si] = onMs;
       total += onMs + 500;
     }
@@ -627,7 +637,7 @@
       var onMs2 = ons[idx], sub = el - cur;
       ledClearBuf();
       var nxt = sub < onMs2
-        ? (drawMemStep(s.charAt(idx), sub) ? Math.min(30, onMs2 - sub) : Math.max(15, onMs2 - sub))
+        ? (drawMemStep(s.charAt(idx), sub, mEnv.e, mLin, onMs2) ? Math.min(20, onMs2 - sub) : Math.max(15, onMs2 - sub))
         : Math.max(15, onMs2 + 500 - sub);
       pushLeds(true);
       if (!done && mode !== "stopped" && ledActive && ledKind === "mem_seq") renderLedTimer = setTimeout(step, nxt);
@@ -696,9 +706,11 @@
     if(k==="off"){ledOff();return;}
     if(k!=="render")diagLog("led",k);
     var t0=Date.now(),oa=opts.outcome?String(opts.outcome):"";
-    var tf=(k==="turn_human"&&(oa==="human"||oa==="draw"))||(k==="turn_fugu"&&(oa==="fugu"||oa==="draw"));
     var tapSw=k==="mem_tap"&&MEM_K.indexOf(String(opts.s||"0").charAt(0))>=4;
-    var dd=k==="connect"?200:(k==="mem_tap"?(tapSw?MEM_SW:380):(k==="mem_err"?1400:(k==="turn_human"?(tf?3250:1450):(k==="turn_fugu"?(tf?3250:1100):(k==="probe_idx"?1800:(k==="btn1"?1300:(k==="btn1_long"?1600:(k==="render"?LED_CAP_MS:(k==="ble"?5000:((k==="win_human"||k==="win_fugu"||k==="puff"||k==="puff_burst"||k==="draw"||oa==="puff"||oa==="banked")?2800:1200))))))))));
+    var mEnv=tapSw?parseMemEnv(opts.p):null;
+    var mTot=mEnv?mEnv.tot:MEM_SW;
+    var mLin=opts.c===1;
+    var dd=k==="connect"?200:(k==="mem_tap"?(tapSw?mTot:380):(k==="mem_err"?1400:(k==="probe_idx"?1800:(k==="btn1"?1300:(k==="btn1_long"?1600:(k==="render"?LED_CAP_MS:(k==="ble"?5000:((k==="win_human"||k==="puff"||k==="puff_burst"||oa==="puff"||oa==="banked")?2800:1200))))))));
     var dur=Math.min(Math.max(Number(opts.duration||opts.ms||dd),150),LED_CAP_MS),hue=String(opts.hue||opts.cue||k);
     ledActive=true;ledKind=k;syncSlicePause();
     function tick(){
@@ -712,7 +724,7 @@
       if(k==="connect"){
         for(i=0;i<10;i++)setLedPx(i,176,176,176);
       }else if(k==="mem_tap"){
-        drawMemStep(String(opts.s||"0").charAt(0),Math.min(MEM_SW-1,el));
+        drawMemStep(String(opts.s||"0").charAt(0),el,mEnv?mEnv.e:MEM_ENV,mLin,dur);
       }else if(k==="mem_err"){
         var er=isInt(opts.r)?Math.min(255,opts.r):255,eg=isInt(opts.g)?Math.min(255,opts.g):52,eb=isInt(opts.b)?Math.min(255,opts.b):24;
         var ep=(0.35+0.65*Math.abs(Math.sin(u*6.2832)))*fade*MASTER_LED_SCALE;
@@ -737,25 +749,16 @@
       }else if(k==="ble"){
         var fe=Math.max(0,1-el/Math.max(1,dur)),rock=Math.cos((el*6.2832)/950);
         for(i=0;i<8;i++){var side=(i-3.5)/3.5;w=Math.max(0.08,Math.min(1,0.48+0.52*side*rock));setArcMix(i,P_COBALT,(side+1)/2,w*fe*0.63);}
-      }else if(k==="turn_human"){
-        if((oa==="human"||oa==="draw")&&el>=450){drawFinale((el-450)/Math.max(1,dur-450),oa);}
-        else if(el<550){var sw=0.6+0.4*Math.sin((el/550)*Math.PI);for(i=0;i<8;i++)setArcMix(i,i<4?P_ICE:P_CORAL,0,(i<4?sw:0.08)*0.55*tf2);}
-        else{var sp=0.45+0.45*Math.sin(((el-550)/750)*6.2832);for(i=0;i<8;i++){if(i===3||i===4)setArcMix(i,P_CORAL,1,sp*0.55*tf2);else setArcMix(i,i<4?P_ICE:P_CORAL,0,(i<4?0.22:0.14)*0.55*tf2);}}
-      }else if(k==="turn_fugu"){
-        if((oa==="fugu"||oa==="draw")&&el>=450){drawFinale((el-450)/Math.max(1,dur-450),oa);}
-        else{var fsw=0.6+0.4*Math.sin(Math.min(1,el/750)*Math.PI);for(i=0;i<8;i++)setArcMix(i,i>=4?P_CORAL:P_ICE,0,(i>=4?fsw:0.08)*0.55*tf2);}
       }else if(k==="puff"||k==="puff_burst"||hue==="puff"||oa==="puff"){
         var pTail=u>0.78?(1-u)/0.22:1,stp=Math.floor(el/65);
         for(i=0;i<8;i++){var rnd=Math.random(),isRed=((i+stp)&1)===0;if(rnd<0.22)isRed=!isRed;var flk=(rnd<0.18?0.22:(rnd>0.55?1:0.65))*pTail;if(isRed)setArcPx(i,255*flk,18*flk,0);else setArcPx(i,255*flk,200*flk,0);}
-      }else if(k==="win_fugu"||hue==="loss"){drawFinale(u,"fugu");}
-      else if(k==="win_human"||hue==="win"||((k==="pearl"||k==="dont_puff_safe")&&oa==="banked")){drawFinale(u,"human");}
-      else if(k==="draw"||hue==="draw"){drawFinale(u,"draw");}
+      }else if(k==="win_human"||hue==="win"||((k==="pearl"||k==="dont_puff_safe")&&oa==="banked")){drawFinale(u);}
       else if(k==="new_match"){var r=u*4.4;for(i=0;i<8;i++){var ds=Math.abs(i-3.5);w=Math.max(0.08,Math.min(1,1-Math.abs(ds-r)*0.65));setArcMix(i,P_KELP,1-w,w*fade*0.50);}}
       else if(k==="pearl"||k==="dont_puff_safe"||k==="mercy_swap"){var dp=(k==="mercy_swap"||opts.mercy)?P_MERCY:P_OCEAN;pos=u*7;for(i=0;i<8;i++){w=Math.max(0.1,Math.min(1,1-Math.abs(i-pos)*0.42));setArcMix(i,dp,1-w,w*fade*0.50);}}
       else{var ph2=(el%1600)/800;pos=(ph2<=1?ph2:2-ph2)*7;for(i=0;i<8;i++){sc=(0.20+0.80*Math.max(0,1-Math.abs(i-pos)*0.42))*tf2;setArcMix(i,P_OCEAN,0,sc*0.63);}}
       pushLeds(true);
     }
-    if(k==="render"){function stepRenderLed(){renderLedTimer=null;if(mode==="stopped"||!ledActive||ledKind!=="render")return;tick();if(mode!=="stopped"&&ledActive&&ledKind==="render")renderLedTimer=setTimeout(stepRenderLed,220);}tick();renderLedTimer=setTimeout(stepRenderLed,220);}else if(k==="connect"){tick();}else{tick();ledAnimTimer=setInterval(tick,tapSw?30:60);}
+    if(k==="render"){function stepRenderLed(){renderLedTimer=null;if(mode==="stopped"||!ledActive||ledKind!=="render")return;tick();if(mode!=="stopped"&&ledActive&&ledKind==="render")renderLedTimer=setTimeout(stepRenderLed,220);}tick();renderLedTimer=setTimeout(stepRenderLed,220);}else if(k==="connect"){tick();}else{tick();ledAnimTimer=setInterval(tick,k==="mem_tap"?20:60);}
     ledTimer=setTimeout(function(){finishLedCue(k);},dur);
   }
 
@@ -1115,7 +1118,7 @@
     var stage = typeof job.stage === "number" ? (job.stage % 3) : (st.ambientPose % 3);
     var need = [];
     var cards = [];
-    var topTtt = null, topPearls = null;
+    var topMemory = null, topPearls = null;
     var pairQrY = 40, pairFx = 336, pairFy = 260, pairFlip = 0;
     if (sc === "idle") {
       need.push(stage === 1 ? 1 : (stage === 2 ? 2 : 0));
@@ -1170,7 +1173,7 @@
       cards.push(resolveEntryCard(pe, undefined, 3, need));
     } else if (sc === "leaderboard") {
       need.push(2);
-      topTtt = [];
+      topMemory = [];
       topPearls = [];
       var scanLb = function(arr) {
         if (!Array.isArray(arr)) return;
@@ -1179,18 +1182,17 @@
           if (!le) continue;
           var nm = (cleanStr(le.name, 14) || "GUEST").toUpperCase();
           var ln = le.num || 0;
-          var tw = le.tttWins || 0, td = le.tttDraws || 0, tl = le.tttLosses || 0;
-          if (tw > 0 || td > 0) {
-            var ti = topTtt.length;
-            while (ti > 0) {
-              var ct = topTtt[ti - 1];
-              var bet = (tw !== ct.w) ? (tw > ct.w) : ((td !== ct.d) ? (td > ct.d) : ((tl !== ct.l) ? (tl < ct.l) : (ln > ct.num)));
-              if (!bet) break;
-              ti--;
+          var bm = le.bestMemory || 0;
+          if (bm > 0) {
+            var mi2 = topMemory.length;
+            while (mi2 > 0) {
+              var cm = topMemory[mi2 - 1];
+              if (!(bm > cm.m || (bm === cm.m && ln > cm.num))) break;
+              mi2--;
             }
-            if (ti < 3) {
-              topTtt.splice(ti, 0, { n: nm, w: tw, d: td, l: tl, num: ln });
-              if (topTtt.length > 3) topTtt.length = 3;
+            if (mi2 < 3) {
+              topMemory.splice(mi2, 0, { n: nm, m: bm, num: ln });
+              if (topMemory.length > 3) topMemory.length = 3;
             }
           }
           var bp = le.bestPearls || 0;
@@ -1226,9 +1228,8 @@
       stage: stage,
       totalVisitors: totalVisitors,
       shakeCount: st.shakeCount || 0,
-      fuguWins: st.fuguWins || 0,
-      humanWins: st.humanWins || 0,
-      draws: st.draws || 0,
+      bestMemory: st.bestMemory || 0,
+      bestMemoryHolder: cleanStr(st.bestMemoryHolder, 14) || "Maya",
       bestPearls: st.bestPearls || 0,
       bestHolder: cleanStr(st.bestHolder, 14) || "Maya",
       quipIdx: (job.quipIdx !== undefined ? job.quipIdx : (st.ambientPose || 0)) % 4,
@@ -1236,7 +1237,7 @@
       pairFx: pairFx,
       pairFy: pairFy,
       pairFlip: pairFlip,
-      topTtt: topTtt,
+      topMemory: topMemory,
       topPearls: topPearls,
       cards: cards,
       sprites: readSpriteSlices(need),
@@ -1255,8 +1256,8 @@
   function entryBanner(e) {
     var base = (cleanStr(e.name, 14) || "GUEST").toUpperCase();
     var pts = [];
-    if ((e.tttWins || 0) + (e.tttDraws || 0) + (e.tttLosses || 0) > 0) {
-      pts.push((e.tttWins || 0) + "W");
+    if ((e.bestMemory || 0) > 0) {
+      pts.push(e.bestMemory + "M");
     }
     if ((e.bestPearls || 0) > 0) {
       pts.push(e.bestPearls + "P");
@@ -1305,8 +1306,8 @@
           pill(g,384,10,404,38,3,1,"REEF LEADERBOARD",24,16,snap,"st2");
           drawSpriteInt(g,sprites,2,608,56,2,sliceY,sliceH,undefined,lut,snap);
           box(g,384,56,220,176,1,0);
-          sf(g,3,15);drawStr(g,"REEF XO (F-H-D)",396,68,20);
-          sf(g,0,18);drawStr(g,snap.fuguWins+" - "+snap.humanWins+" - "+snap.draws,396,92,24);
+          sf(g,3,15);drawStr(g,"MEMORY RECORD",396,68,20);
+          g.setColor(0);drawFitStr(g,snap.bestMemory+" ("+snap.bestMemoryHolder+")",396,92,208,16,11,snap,"ibm");
           sf(g,3,15);drawStr(g,"PEARL RECORD",396,128,20);
           g.setColor(0);drawFitStr(g,snap.bestPearls+" ("+snap.bestHolder+")",396,152,208,16,11,snap,"ibp");
           sf(g,3,15);drawStr(g,"GUESTBOOK",396,186,20);
@@ -1356,21 +1357,22 @@
         box(g,0,0,W,38,0);
         if(SY1<=38){sf(g,1,24);drawStr(g,"FUGU REEF LEADERBOARD",14,7,30);}
         pill(g,548,4,240,30,2,0,(snap.totalVisitors||0)+" Visitors",22,14,snap,"lbv");
-        pill(g,12,48,380,36,3,1,"PUFFER TAC TOE",24,16,snap,"lbt");
+        pill(g,12,48,380,36,3,1,"REEF MEMORY",24,16,snap,"lbm");
         box(g,12,84,380,252,1,0);
-        sf(g,3,15);drawStr(g,"Reef Tally (Fugu, Human, Draw)",24,94,20);
-        sf(g,0,24);drawStr(g,snap.fuguWins+" - "+snap.humanWins+" - "+snap.draws,24,116,28);
-        sf(g,3,15);drawStr(g,"TOP CHALLENGERS",24,158,20);
-        var tt=snap.topTtt||[];
-        if(tt.length){
-          for(var ti=0;ti<tt.length;ti++){
-            var tr=tt[ti];
-            g.setColor(ti===0?3:0);
-            drawFitStr(g,(ti+1)+". "+tr.n+"  "+tr.w+"W "+tr.d+"D",24,186+ti*42,356,21,14,snap,"lbt"+ti);
+        sf(g,3,15);drawStr(g,"BEST STREAK",24,94,20);
+        g.setColor(0);
+        drawFitStr(g,snap.bestMemory>0?(snap.bestMemory+" ("+snap.bestMemoryHolder+")"):"No streaks saved yet",24,116,356,22,14,snap,"lbmr");
+        sf(g,3,15);drawStr(g,"TOP MEMORY PLAYERS",24,158,20);
+        var tm=snap.topMemory||[];
+        if(tm.length){
+          for(var mi=0;mi<tm.length;mi++){
+            var mr=tm[mi];
+            g.setColor(mi===0?3:0);
+            drawFitStr(g,(mi+1)+". "+mr.n+"  "+mr.m+" Streak",24,186+mi*42,356,21,14,snap,"lbm"+mi);
           }
         }else{
-          sf(g,0,20);drawStr(g,"No guest matches yet!",24,194,24);
-          fv(g,17);drawStr(g,"Play Puffer Tac Toe on phone",24,230,22);
+          sf(g,0,20);drawStr(g,"No streaks saved yet!",24,194,24);
+          fv(g,17);drawStr(g,"Play Reef Memory on phone",24,230,22);
         }
         pill(g,408,48,380,36,2,0,"DON'T PUFF! PEARLS",24,16,snap,"lbp");
         box(g,408,84,380,252,1,0);
@@ -1953,7 +1955,7 @@
       if (op === "led_fx") {
         var fxKind = String(req.kind || req.fx || "ble");
         if (fxKind === "mem_seq") {
-          runMemSeq(String(req.s || "").slice(0, 64), isInt(req.seq) ? req.seq : 0);
+          runMemSeq(String(req.s || "").slice(0, 64), isInt(req.seq) ? req.seq : 0, req.p, req.c);
           emit({ ok: true, id: id, kind: fxKind, deferred: 0 });
           return;
         }
@@ -1965,29 +1967,44 @@
         var stR = loadState();
         var promoted = lookupEntry(req.num, req.name, true);
         var entR = promoted.entry;
-        if (req.game === "ttt") {
-          var oc = req.outcome;
-          if (oc === "fugu") { stR.fuguWins += 1; if (entR) entR.tttLosses = (entR.tttLosses || 0) + 1; }
-          else if (oc === "human") { stR.humanWins += 1; if (entR) entR.tttWins = (entR.tttWins || 0) + 1; }
-          else if (oc === "draw") { stR.draws += 1; if (entR) entR.tttDraws = (entR.tttDraws || 0) + 1; }
-          if (isInt(req.fuguWins)) stR.fuguWins = req.fuguWins;
-          if (isInt(req.humanWins)) stR.humanWins = req.humanWins;
-          if (isInt(req.draws)) stR.draws = req.draws;
+        var stDirty = false, gbDirty = false;
+        if (req.game === "memory") {
+          var sc = Number(req.score || 0);
+          if (isInt(sc) && sc >= 1 && sc <= 99) {
+            if (entR && sc > (entR.bestMemory || 0)) {
+              entR.bestMemory = sc;
+              gbDirty = true;
+            }
+            if (sc >= stR.bestMemory) {
+              var mhn = entR ? entR.name : (typeof req.name === "string" ? req.name : req.bestMemoryHolder);
+              var cleanMh = (typeof mhn === "string" && mhn) ? (cleanStr(mhn, 14) || stR.bestMemoryHolder) : stR.bestMemoryHolder;
+              if (sc !== stR.bestMemory || cleanMh !== stR.bestMemoryHolder) {
+                stR.bestMemory = sc;
+                stR.bestMemoryHolder = cleanMh;
+                stDirty = true;
+              }
+            }
+          }
         } else if (req.game === "dont-puff") {
           var pr = Number(req.pearls || 0);
-          if (isInt(pr) && pr <= 20) {
-            if (entR) entR.bestPearls = Math.max(entR.bestPearls || 0, pr);
+          if (isInt(pr) && pr >= 1 && pr <= 20) {
+            if (entR && pr > (entR.bestPearls || 0)) {
+              entR.bestPearls = pr;
+              gbDirty = true;
+            }
             if (pr >= stR.bestPearls) {
-              stR.bestPearls = pr;
               var hn = entR ? entR.name : (typeof req.name === "string" ? req.name : req.bestHolder);
-              if (typeof hn === "string" && hn) {
-                stR.bestHolder = hn.replace(/[^\x20-\x7e]/g, "").slice(0, 14) || stR.bestHolder;
+              var cleanH = (typeof hn === "string" && hn) ? (cleanStr(hn, 14) || stR.bestHolder) : stR.bestHolder;
+              if (pr !== stR.bestPearls || cleanH !== stR.bestHolder) {
+                stR.bestPearls = pr;
+                stR.bestHolder = cleanH;
+                stDirty = true;
               }
             }
           }
         }
-        wJ(ST_FN, stR);
-        if (entR) wJ(GB_FN, promoted.gb);
+        if (stDirty) wJ(ST_FN, stR);
+        if (gbDirty) wJ(GB_FN, promoted.gb);
         emit({ ok: true, id: id, state: stR, entry: entR || null, promoted: promoted.promoted });
         return;
       }
@@ -2498,7 +2515,7 @@
     if (mode === "stopped") return;
     touchHost();
     if (kind === "mem_seq") {
-      runMemSeq(String((opts && opts.s) || "").slice(0, 64), isInt(opts && opts.seq) ? opts.seq : 0);
+      runMemSeq(String((opts && opts.s) || "").slice(0, 64), isInt(opts && opts.seq) ? opts.seq : 0, opts && opts.p, opts && opts.c);
       return;
     }
     startLedAnim(kind, opts);

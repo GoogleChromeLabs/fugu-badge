@@ -31,7 +31,6 @@ import {
   PUFFER_COUNT,
   DontPuffGame,
   ReefMemoryGame,
-  TicTacToeGame,
   clueForWorldCell,
   cluesArrayForWorld,
   decodeMemoryStep,
@@ -196,187 +195,13 @@ test("Flagging and Bank Pearls preserve high scores cleanly", () => {
   }
 });
 
-test("TicTacToeGame fork-aware AI blocks forks and opposite-corner traps cleanly", () => {
-  // Opposite corner fork trap: X plays 0, O plays 4, X plays 8 -> O must play an edge!
-  const game = new TicTacToeGame({ fuguWins: 0, humanWins: 0, draws: 0 });
-  const r1 = game.playHumanMove(0);
-  assert.equal(r1.board[4], "O");
-  const r2 = game.playHumanMove(8);
-  assert.ok([1, 3, 5, 7].includes(r2.lastMove), `Expected edge fork defense, got ${r2.lastMove}`);
-
-  while (game.winner === null) {
-    const empty = game.board.findIndex((v) => v === null);
-    game.playHumanMove(empty);
-  }
-  assert.notEqual(game.winner, "X", "Fork-aware Fugu AI should never lose");
-  assert.equal(game.fuguWins + game.draws, 1);
-  game.reset();
-  assert.equal(game.board.every((v) => v === null), true);
-  assert.equal(game.fuguWins + game.draws, 1);
-});
-
-test("DontPuffGame and TicTacToeGame default initial scores to 0", () => {
+test("DontPuffGame and ReefMemoryGame default initial scores to 0", () => {
   const dp = new DontPuffGame();
   assert.equal(dp.bestPearls, 0);
-  const ttt = new TicTacToeGame();
-  assert.equal(ttt.fuguWins, 0);
-  assert.equal(ttt.humanWins, 0);
-  assert.equal(ttt.draws, 0);
-});
-
-test("TicTacToeGame split-turn helpers playHumanOnly, peekFuguMove, and playFuguTurn match playHumanMove", () => {
-  const g1 = new TicTacToeGame({ fuguWins: 0, humanWins: 0, draws: 0 });
-  const g2 = new TicTacToeGame({ fuguWins: 0, humanWins: 0, draws: 0 });
-
-  const h1 = g1.playHumanOnly(0);
-  assert.equal(h1.board[0], "X");
-  assert.equal(h1.board[4], null);
-  assert.equal(h1.winner, null);
-
-  const peek1 = g1.peekFuguMove();
-  assert.equal(peek1, 4);
-  const f1 = g1.playFuguTurn();
-  assert.equal(f1.board[4], "O");
-  assert.equal(f1.lastMove, 4);
-
-  g2.playHumanMove(0);
-  assert.deepEqual(g1.getSnapshot(), g2.getSnapshot());
-
-  // Opposite-corner trap via split turn must select edge [1, 3, 5, 7].
-  g1.playHumanOnly(8);
-  const peek2 = g1.peekFuguMove();
-  assert.ok([1, 3, 5, 7].includes(peek2));
-  const f2 = g1.playFuguTurn();
-  assert.equal(f2.board[peek2], "O");
-
-  while (g1.winner === null) {
-    const empty = g1.board.findIndex((v) => v === null);
-    g1.playHumanOnly(empty);
-    if (g1.winner === null) g1.playFuguTurn();
-  }
-  assert.equal(g1.peekFuguMove(), -1);
-  assert.notEqual(g1.winner, "X");
-});
-
-test("TicTacToeGame forkWindowRate allows strategic human forks while still winning/blocking 1-move threats", () => {
-  // With forkWindowRate=1 and rng=0.1 (< 0.5), Fugu allows a controlled early fork opening at xCount<=2.
-  const g = new TicTacToeGame({ forkWindowRate: 1, rng: () => 0.1 });
-  const r1 = g.playHumanMove(0);
-  assert.notEqual(r1.lastMove, 4, "With forkWindowRate enabled cleanly, Fugu should leave an opening rather than forcing draw line");
-
-  // Still must immediately block a 1-move human win threat!
-  const b1 = new TicTacToeGame({ forkWindowRate: 1, rng: () => 0.1 });
-  b1.board = ["X", "X", null, null, "O", null, null, null, null];
-  const blockRes = b1.playFuguTurn();
-  assert.equal(blockRes.lastMove, 2, "Must immediately block 1-move X threat even when forkWindowRate is active");
-
-  // Still must immediately take a 1-move Fugu win!
-  const w1 = new TicTacToeGame({ forkWindowRate: 1, rng: () => 0.1 });
-  w1.board = ["O", "O", null, "X", "X", null, null, null, null];
-  const winRes = w1.playFuguTurn();
-  assert.equal(winRes.lastMove, 2, "Must take immediate O win");
-  assert.equal(winRes.winner, "O");
-
-  // Construct classic 2-way human fork play against fork-window Fugu -> X wins!
-  const gFork = new TicTacToeGame({ forkWindowRate: 1, rng: () => 0.1 });
-  gFork.playHumanOnly(0); // X at 0
-  gFork.playFuguTurn(); // O picks a non-center opening
-  if (gFork.board[8] === null) gFork.playHumanOnly(8);
-  else gFork.playHumanOnly(6);
-  gFork.playFuguTurn();
-  // Verify game remains playable and default forkWindowRate:0 never loses.
-  const gStrict = new TicTacToeGame();
-  assert.equal(gStrict.forkWindowRate, 0);
-  assert.equal(gStrict.allowForkWindow, false);
-});
-
-test("TicTacToeGame forkWindowRate=0 is 100% unbeatable while forkWindowRate=0.75 yields 20%..60% casual human wins and keeps 1-move wins/blocks", () => {
-  // 1. forkWindowRate = 0 remains 100% unbeatable across 200 randomized human games.
-  const strictRng = makeSeededRng(10101);
-  const strictGame = new TicTacToeGame({ forkWindowRate: 0, rng: strictRng });
-  for (let g = 0; g < 200; g++) {
-    strictGame.reset();
-    while (strictGame.winner === null) {
-      const open = [];
-      for (let i = 0; i < 9; i++) {
-        if (strictGame.board[i] === null) open.push(i);
-      }
-      const move = open[Math.floor(strictRng() * open.length)];
-      strictGame.playHumanMove(move);
-    }
-    assert.notEqual(strictGame.winner, "X", `Strict AI must never lose (game ${g})`);
-  }
-  assert.equal(strictGame.humanWins, 0);
-
-  // 2. forkWindowRate = 0.75 yields a healthy casual human win rate (20%..60%) across 500 seeded games.
-  const casualRng = makeSeededRng(202607);
-  const humanRng = makeSeededRng(884422);
-  const casualGame = new TicTacToeGame({ forkWindowRate: 0.75, rng: casualRng });
-
-  function pickSmartCasualHumanMove(game) {
-    // Take immediate X win if present.
-    for (let i = 0; i < 9; i++) {
-      if (game.board[i] === null) {
-        game.board[i] = "X";
-        const snap = game.getSnapshot();
-        game.board[i] = null;
-        const lines = [
-          [0, 1, 2], [3, 4, 5], [6, 7, 8],
-          [0, 3, 6], [1, 4, 7], [2, 5, 8],
-          [0, 4, 8], [2, 4, 6],
-        ];
-        if (lines.some(([a, b, c]) => snap.board[a] === "X" && snap.board[b] === "X" && snap.board[c] === "X")) {
-          return i;
-        }
-      }
-    }
-    // Block immediate O win if present.
-    for (let i = 0; i < 9; i++) {
-      if (game.board[i] === null) {
-        game.board[i] = "O";
-        const lines = [
-          [0, 1, 2], [3, 4, 5], [6, 7, 8],
-          [0, 3, 6], [1, 4, 7], [2, 5, 8],
-          [0, 4, 8], [2, 4, 6],
-        ];
-        const oWins = lines.some(([a, b, c]) => game.board[a] === "O" && game.board[b] === "O" && game.board[c] === "O");
-        game.board[i] = null;
-        if (oWins) return i;
-      }
-    }
-    const open = [];
-    for (let i = 0; i < 9; i++) {
-      if (game.board[i] === null) open.push(i);
-    }
-    return open[Math.floor(humanRng() * open.length)];
-  }
-
-  for (let g = 0; g < 500; g++) {
-    casualGame.reset();
-    while (casualGame.winner === null) {
-      const move = pickSmartCasualHumanMove(casualGame);
-      casualGame.playHumanMove(move);
-    }
-  }
-  const winRate = casualGame.humanWins / 500;
-  assert.ok(
-    winRate >= 0.2 && winRate <= 0.6,
-    `Expected casual human win rate in 20%..60%, got ${(winRate * 100).toFixed(1)}% (${casualGame.humanWins}/500)`
-  );
-
-  // 3. With forkWindowRate = 0.75 active, Fugu still takes 1-move wins and blocks 1-move threats across seeds.
-  for (let s = 1; s <= 20; s++) {
-    const gWin = new TicTacToeGame({ forkWindowRate: 0.75, rng: makeSeededRng(s) });
-    gWin.board = ["O", "O", null, "X", "X", null, null, null, null];
-    const rWin = gWin.playFuguTurn();
-    assert.equal(rWin.lastMove, 2);
-    assert.equal(rWin.winner, "O");
-
-    const gBlk = new TicTacToeGame({ forkWindowRate: 0.75, rng: makeSeededRng(s + 100) });
-    gBlk.board = ["X", null, "X", null, "O", null, null, null, null];
-    const rBlk = gBlk.playFuguTurn();
-    assert.equal(rBlk.lastMove, 1);
-  }
+  assert.equal(dp.bestHolder, "Maya");
+  const mem = new ReefMemoryGame();
+  assert.equal(mem.bestScore, 0);
+  assert.equal(mem.bestHolder, "Maya");
 });
 
 test("DontPuffGame awards partial credit on puffed dives and assigns per-dive random flipX orientations", () => {
@@ -461,7 +286,7 @@ test("ReefMemoryGame enforces corners 0/3/6/9, tap-only moves 1-2, adjacent swip
   }
   assert.equal(MEMORY_CORNER_COLORS[9].hex, "#afee1a");
   assert.equal(MEMORY_STEP_MS, 500);
-  assert.equal(MEMORY_SWIPE_STEP_MS, 750);
+  assert.equal(MEMORY_SWIPE_STEP_MS, 1100);
   assert.equal(MEMORY_GAP_MS, 500);
   // Miss colors must be strictly red or orange variants (hue <= 36deg or >= 345deg).
   for (const mc of MEMORY_MISS_COLORS) {
@@ -510,9 +335,10 @@ test("ReefMemoryGame enforces corners 0/3/6/9, tap-only moves 1-2, adjacent swip
     // Prefix preserved across rounds 1 -> 2 -> 3 -> 4 -> 5.
     const prefix1 = s1.sequence.map((x) => ({ ...x }));
     g.markReadyForInput();
-    const ok1 = g.submitInput(s1.sequence[0]);
+    const ok1 = g.submitInput(s1.sequence[0], "Vincent");
     assert.equal(ok1.result, "round_clear");
     assert.equal(ok1.snapshot.score, 1);
+    assert.equal(ok1.snapshot.bestHolder, "Vincent");
 
     const s2 = g.nextRound();
     assert.equal(s2.round, 2);

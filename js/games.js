@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-// "Don't Puff!" (5x5 CSP + Human-Legible Solver + Mercy Swap) & Puffer Tac Toe AI
+// "Don't Puff!" (5x5 CSP + Human-Legible Solver + Mercy Swap) & Reef Memory
 
 export const GRID_SIZE = 5;
 export const CELL_COUNT = 25;
@@ -592,213 +592,11 @@ export class DontPuffGame {
 }
 
 // -------------------------------------------------------------------------
-// Puffer Tac Toe AI (O = Fugu, X = Challenger)
-// -------------------------------------------------------------------------
-export const TTT_LINES = [
-  [0, 1, 2], [3, 4, 5], [6, 7, 8],
-  [0, 3, 6], [1, 4, 7], [2, 5, 8],
-  [0, 4, 8], [2, 4, 6],
-];
-
-export function checkTttWinner(board) {
-  for (const [a, b, c] of TTT_LINES) {
-    if (board[a] && board[a] === board[b] && board[a] === board[c]) {
-      return { winner: board[a], line: [a, b, c] };
-    }
-  }
-  return board.includes(null) ? { winner: null, line: [] } : { winner: "DRAW", line: [] };
-}
-
-function minimaxTtt(board, isO, depth) {
-  const res = checkTttWinner(board);
-  if (res.winner === "O") return 10 - depth;
-  if (res.winner === "X") return depth - 10;
-  if (res.winner === "DRAW") return 0;
-
-  let best = isO ? -Infinity : Infinity;
-  const mark = isO ? "O" : "X";
-  for (let i = 0; i < 9; i++) {
-    if (board[i] === null) {
-      board[i] = mark;
-      const val = minimaxTtt(board, !isO, depth + 1);
-      board[i] = null;
-      best = isO ? Math.max(best, val) : Math.min(best, val);
-    }
-  }
-  return best;
-}
-
-export function findImmediateTttMove(board, mark) {
-  for (let i = 0; i < 9; i++) {
-    if (board[i] === null) {
-      board[i] = mark;
-      const w = checkTttWinner(board).winner === mark;
-      board[i] = null;
-      if (w) return i;
-    }
-  }
-  return -1;
-}
-
-export function pickFuguTttMove(board) {
-  let bestIdx = -1;
-  let bestScore = -Infinity;
-  const prefs = [4, 0, 2, 6, 8, 1, 3, 5, 7];
-  for (const i of prefs) {
-    if (board[i] === null) {
-      board[i] = "O";
-      const score = minimaxTtt(board, false, 0);
-      board[i] = null;
-      if (score > bestScore) {
-        bestScore = score;
-        bestIdx = i;
-      }
-    }
-  }
-  return bestIdx;
-}
-
-export class TicTacToeGame {
-  constructor(scores = {}) {
-    this.fuguWins = scores.fuguWins ?? 0;
-    this.humanWins = scores.humanWins ?? 0;
-    this.draws = scores.draws ?? 0;
-    this.forkWindowRate = typeof scores.forkWindowRate === "number" ? scores.forkWindowRate : 0;
-    this._rng = typeof scores.rng === "function" ? scores.rng : Math.random;
-    this.reset();
-  }
-
-  reset() {
-    this.board = Array(9).fill(null);
-    this.lastMove = -1;
-    this.winner = null; // null | "O" | "X" | "DRAW"
-    this.winLine = [];
-    this.allowForkWindow = this._rng() < this.forkWindowRate;
-    this.slipsLeft = 2;
-    this._plannedMove = null;
-  }
-
-  _computeFuguMove() {
-    if (this._plannedMove !== null && this.board[this._plannedMove] === null) {
-      return this._plannedMove;
-    }
-    const winNow = findImmediateTttMove(this.board, "O");
-    if (winNow >= 0) {
-      this._plannedMove = winNow;
-      return winNow;
-    }
-    const blockNow = findImmediateTttMove(this.board, "X");
-    if (blockNow >= 0) {
-      this._plannedMove = blockNow;
-      return blockNow;
-    }
-    if (this.allowForkWindow && this.slipsLeft > 0) {
-      let xCount = 0;
-      for (let i = 0; i < 9; i++) {
-        if (this.board[i] === "X") xCount += 1;
-      }
-      if (xCount >= 1) {
-        const safeMoves = [];
-        let bestScore = -Infinity;
-        for (let i = 0; i < 9; i++) {
-          if (this.board[i] !== null) continue;
-          this.board[i] = "O";
-          const givesImmediateWin = findImmediateTttMove(this.board, "X") >= 0;
-          const score = givesImmediateWin ? -99 : minimaxTtt(this.board, false, 0);
-          this.board[i] = null;
-          if (!givesImmediateWin) {
-            safeMoves.push({ idx: i, score });
-            if (score > bestScore) bestScore = score;
-          }
-        }
-        if (safeMoves.length > 0) {
-          let pool = [];
-          if (xCount === 1) {
-            const losing = safeMoves.filter((m) => m.score < 0);
-            const nonBest = safeMoves.filter((m) => m.score < bestScore);
-            const nonCenter = safeMoves.filter((m) => m.idx !== 4);
-            pool = losing.length > 0 ? losing : (nonBest.length > 0 ? nonBest : (nonCenter.length > 0 ? nonCenter : safeMoves));
-          } else {
-            const nonBest = safeMoves.filter((m) => m.score < bestScore);
-            const edges = safeMoves.filter((m) => m.idx === 1 || m.idx === 3 || m.idx === 5 || m.idx === 7);
-            const nonCenter = safeMoves.filter((m) => m.idx !== 4);
-            pool = nonBest.length > 0 ? nonBest : (edges.length > 0 ? edges : (nonCenter.length > 0 ? nonCenter : safeMoves));
-          }
-          const idxPick = Math.min(pool.length - 1, Math.max(0, Math.floor(this._rng() * pool.length)));
-          const pick = pool[idxPick].idx;
-          this._plannedMove = pick;
-          this.slipsLeft -= 1;
-          return pick;
-        }
-      }
-    }
-    const best = pickFuguTttMove(this.board);
-    this._plannedMove = best;
-    return best;
-  }
-
-  playHumanOnly(idx) {
-    if (this.winner || idx < 0 || idx > 8 || this.board[idx]) return this.getSnapshot();
-    this._plannedMove = null;
-    this.board[idx] = "X";
-    this.lastMove = idx;
-    const res = checkTttWinner(this.board);
-    if (res.winner === "X") this.humanWins += 1;
-    else if (res.winner === "DRAW") this.draws += 1;
-    this.winner = res.winner;
-    this.winLine = res.line;
-    return this.getSnapshot();
-  }
-
-  peekFuguMove() {
-    if (this.winner) return -1;
-    return this._computeFuguMove();
-  }
-
-  playFuguTurn() {
-    if (this.winner) return this.getSnapshot();
-    const ai = this._computeFuguMove();
-    this._plannedMove = null;
-    if (ai >= 0) {
-      this.board[ai] = "O";
-      this.lastMove = ai;
-    }
-    const res = checkTttWinner(this.board);
-    if (res.winner === "O") this.fuguWins += 1;
-    else if (res.winner === "DRAW") this.draws += 1;
-    this.winner = res.winner;
-    this.winLine = res.line;
-    return this.getSnapshot();
-  }
-
-  playHumanMove(idx) {
-    if (this.winner || idx < 0 || idx > 8 || this.board[idx]) return this.getSnapshot();
-    this.playHumanOnly(idx);
-    if (!this.winner) {
-      this.playFuguTurn();
-    }
-    return this.getSnapshot();
-  }
-
-  getSnapshot() {
-    return {
-      board: this.board.slice(),
-      lastMove: this.lastMove,
-      winner: this.winner,
-      winLine: this.winLine.slice(),
-      fuguWins: this.fuguWins,
-      humanWins: this.humanWins,
-      draws: this.draws,
-    };
-  }
-}
-
-// -------------------------------------------------------------------------
 // Reef Memory (Interactive Badge LED Sequence Game)
 // -------------------------------------------------------------------------
 export const MEMORY_CORNERS = Object.freeze([0, 3, 6, 9]);
 export const MEMORY_STEP_MS = 500;
-export const MEMORY_SWIPE_STEP_MS = 750;
+export const MEMORY_SWIPE_STEP_MS = 1100;
 export const MEMORY_GAP_MS = 500;
 
 // Blues, purples, greens, and slightly yellow-leaning chartreuse (no pure yellow, orange, or red).
@@ -925,6 +723,7 @@ export class ReefMemoryGame {
   constructor(options = {}) {
     this.rng = typeof options.rng === "function" ? options.rng : defaultRng;
     this.bestScore = typeof options.bestScore === "number" ? options.bestScore : 0;
+    this.bestHolder = typeof options.bestHolder === "string" && options.bestHolder ? options.bestHolder : "Maya";
     this.reset();
   }
 
@@ -1001,7 +800,7 @@ export class ReefMemoryGame {
     };
   }
 
-  submitInput(move) {
+  submitInput(move, holder = "You") {
     if (this.status !== "awaiting_input") {
       return { accepted: false, result: "ignored", snapshot: this.getSnapshot() };
     }
@@ -1028,7 +827,10 @@ export class ReefMemoryGame {
       this.stepIndex += 1;
       if (this.stepIndex >= this.sequence.length) {
         this.score = this.sequence.length;
-        if (this.score > this.bestScore) this.bestScore = this.score;
+        if (this.score > this.bestScore) {
+          this.bestScore = this.score;
+          if (typeof holder === "string" && holder) this.bestHolder = holder;
+        }
         this.status = "round_clear";
         return {
           accepted: true,
@@ -1074,6 +876,7 @@ export class ReefMemoryGame {
       round: this.round,
       score: this.score,
       bestScore: this.bestScore,
+      bestHolder: this.bestHolder,
       stepIndex: this.stepIndex,
       sequenceLength: this.sequence.length,
       sequence: this.sequence.map((st) => ({ ...st })),

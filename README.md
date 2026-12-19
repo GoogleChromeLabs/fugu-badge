@@ -17,9 +17,8 @@ Zero-build static HTML, CSS, and JavaScript web app, badge firmware, and browser
 
 - **Fishbowl Guestbook & Selfies:** Sign the guestbook, take selfies (or pick a reef sticker), and send your entry directly onto the e-ink badge.
 - **Reef Games:**
-  - **Puffer Tac Toe:** Play tic-tac-toe with the friendly pufferfish.
-  - **Don't Puff!:** Play a sweeping game, watching out for hidden pufferfish.
   - **Reef Memory:** Watch the badge's 10 perimeter LEDs flash corner cues and color-shifting left-edge swipes, then replicate the growing pattern on the web app.
+  - **Don't Puff!:** Play a sweeping game, watching out for hidden pufferfish.
 - **Badge Provisioning & Diagnostics via Web Bluetooth or USB-C Serial:** Connect over Chrome Web Bluetooth (or [Bluefy](https://bluefy.app/) on iOS) or USB-C Web Serial to install the Fugu Guestbook app onto a new badge and run badge diagnostics.
 
 ## Offline Badge Simulator

@@ -19,7 +19,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Project Fugu E-Ink Badge Companion</title>
-  <meta name="description" content="Zero-build Web Bluetooth and Web Serial companion for the 4-color Espruino ePaper Badge featuring Fugu selfie guestbook, Puffer Tac Toe, Don't Puff!, and firmware installer.">
+  <meta name="description" content="Zero-build Web Bluetooth and Web Serial companion for the 4-color Espruino ePaper Badge featuring Fugu selfie guestbook, Reef Memory, Don't Puff!, and firmware installer.">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -75,9 +75,8 @@
     <nav class="primary-nav" aria-label="Primary">
       <a href="#hub" data-route="hub" class="nav-tab">Hub</a>
       <a href="#guestbook" data-route="guestbook" class="nav-tab">Guestbook</a>
-      <a href="#tictactoe" data-route="tictactoe" class="nav-tab">Tic Tac Toe</a>
-      <a href="#dont-puff" data-route="dont-puff" class="nav-tab">Don't Puff!</a>
       <a href="#memory" data-route="memory" class="nav-tab">Reef Memory</a>
+      <a href="#dont-puff" data-route="dont-puff" class="nav-tab">Don't Puff!</a>
       <a href="#install" data-route="install" class="nav-tab">Setup Badge</a>
     </nav>
 
@@ -105,7 +104,7 @@
             </div>
             <div class="hero-actions">
               <a href="#guestbook" class="btn btn-primary btn-lg">Sign Fishbowl Guestbook</a>
-              <a href="#dont-puff" class="btn btn-accent btn-lg">Play Don't Puff!</a>
+              <a href="#memory" class="btn btn-accent btn-lg">Play Reef Memory</a>
             </div>
           </div>
           <div id="hub-fugu-stage" class="hero-mascot" aria-hidden="true"></div>
@@ -119,9 +118,9 @@
           </article>
 
           <article class="card feature-card">
-            <h2>2. Puffer Tac Toe</h2>
-            <p>Play against Fugu's fork-aware AI with alternating 8-LED C-arc player color flips on every move.</p>
-            <a href="#tictactoe" class="btn btn-secondary">Challenge Fugu</a>
+            <h2>2. Reef Memory</h2>
+            <p>Watch glowing patterns flash on the badge's 10 perimeter LEDs, then tap or swipe matching reef food lights to feed Fugu.</p>
+            <a href="#memory" class="btn btn-secondary">Play Reef Memory</a>
           </article>
 
           <article class="card feature-card">
@@ -131,13 +130,7 @@
           </article>
 
           <article class="card feature-card">
-            <h2>4. Reef Memory</h2>
-            <p>Watch glowing patterns flash on the badge's 10 perimeter LEDs, then tap or swipe matching reef food lights to feed Fugu.</p>
-            <a href="#memory" class="btn btn-secondary">Play Reef Memory</a>
-          </article>
-
-          <article class="card feature-card">
-            <h2>5. Provision Blank Badge</h2>
+            <h2>4. Provision Blank Badge</h2>
             <p>Badge owner? Flash the standalone firmware and 11-entry FGSP sprite pack onto a factory Espruino ePaper Badge straight from this page.</p>
             <a href="#install" class="btn btn-secondary">Setup Badge</a>
           </article>
@@ -146,7 +139,7 @@
         <section class="card pose-card">
           <div class="section-head">
             <h2>Badge Showcase &amp; Hardware Notes</h2>
-            <span class="meta-chip" id="hub-visitor-tally">0 visitors • 0-0-0 XO • Best 0</span>
+            <span class="meta-chip" id="hub-visitor-tally">0 visitors • Best Memory 0 • Best Pearls 0</span>
           </div>
           <div class="pose-buttons" role="group" aria-label="Preview badge screens">
             <button type="button" class="btn btn-chip" data-screen="idle" data-stage="0">Show Idle Quote</button>
@@ -279,29 +272,6 @@
                 <button type="button" id="btn-gb-more" class="btn btn-secondary" hidden>Load Older Visitors</button>
               </div>
             </form>
-          </div>
-        </div>
-      </section>
-
-      <section id="view-tictactoe" class="route-view" data-view="tictactoe" hidden>
-        <div class="card game-card">
-          <div class="section-head">
-            <h1>Puffer Tac Toe</h1>
-            <span class="meta-chip" id="ttt-tally">Fugu 0 • Humans 0 • Draws 0</span>
-          </div>
-
-          <p id="ttt-status" class="game-banner" role="status">Your move! Place X on any open coral square.</p>
-
-          <div class="ttt-layout">
-            <div id="ttt-board" class="ttt-board" role="group" aria-label="Puffer Tac Toe 3 by 3 board"></div>
-            <div class="game-sidebar">
-              <div class="fugu-coach-card">
-                <div id="ttt-fugu-avatar" class="coach-avatar" aria-hidden="true"></div>
-                <p id="ttt-fugu-quote" class="coach-quote">"I'm a pufferfish, not a pushover. Go ahead, play X!"</p>
-              </div>
-              <button type="button" id="btn-ttt-reset" class="btn btn-primary btn-lg">New Match</button>
-              <p class="small-note">Live badge LED animations trace each move (~0.9-1.4s Fugu thinking pulse) and save match scores to your Guestbook profile.</p>
-            </div>
           </div>
         </div>
       </section>
@@ -528,7 +498,7 @@
                 <button type="button" id="btn-diag-copy" class="btn btn-secondary">Copy Diagnostics</button>
                 <span id="diag-copy-status" class="status-msg" role="status"></span>
               </div>
-              <p id="diag-selftest-desc" class="small-note">Automatically updates badge firmware if needed, then runs all 7 hardware checks (system layout, RPC &amp; storage, LED cues, leaderboard render, 352x352 FV photo upload + bit-exact read-back, live Puffer Tac Toe &amp; Don't Puff! gameplay scenarios, and leak/log audit).</p>
+              <p id="diag-selftest-desc" class="small-note">Automatically updates badge firmware if needed, then runs all 7 hardware checks (system layout, RPC &amp; storage, LED cues, leaderboard render, 352x352 FV photo upload + bit-exact read-back, live Reef Memory &amp; Don't Puff! gameplay scenarios, and leak/log audit).</p>
               <p id="diag-selftest-status" class="status-msg" role="status" hidden></p>
               <pre id="diag-console" class="console-log" aria-live="off"></pre>
               <form id="diag-repl-form" class="diag-repl-form">

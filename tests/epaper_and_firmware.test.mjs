@@ -650,12 +650,36 @@ test("Firmware RPC enforces upload filename, size, porthole header, sticker allo
   );
   assert.equal(mock.files.has("p_0.img"), false);
 
-  // record_score must bound bestPearls to integer 0..20.
-  await transport.rpc("record_score", { game: "dont-puff", outcome: "banked", pearls: 999999, name: "Evil" });
-  assert.equal(mock.getState().bestPearls, 0);
+  // record_score must bound bestPearls to integer 1..20 and bestMemory to integer 1..99, skipping flash writes on invalid/no-op updates.
+  const badPearlRes = await transport.rpc("record_score", { game: "dont-puff", outcome: "banked", pearls: 999999, name: "Evil" });
+  assert.equal(badPearlRes.state.bestPearls, 0);
+  assert.equal(mock.files.has("state.json"), false, "Invalid dont-puff record_score must skip writing state.json");
+  const badMemZero = await transport.rpc("record_score", { game: "memory", score: 0, name: "Evil" });
+  assert.equal(badMemZero.state.bestMemory, 0);
+  assert.equal(badMemZero.state.bestMemoryHolder, "Maya", "score: 0 must never overwrite bestMemoryHolder");
+  assert.equal(mock.files.has("state.json"), false, "score: 0 memory record_score must skip writing state.json");
+  const badMemHigh = await transport.rpc("record_score", { game: "memory", score: 150, name: "Evil" });
+  assert.equal(badMemHigh.state.bestMemory, 0);
+
   await transport.rpc("record_score", { game: "dont-puff", outcome: "banked", pearls: 14, name: "Ada" });
   assert.equal(mock.getState().bestPearls, 14);
   assert.equal(mock.getState().bestHolder, "Ada");
+  await transport.rpc("record_score", { game: "memory", score: 8, name: "Grace" });
+  assert.equal(mock.getState().bestMemory, 8);
+  assert.equal(mock.getState().bestMemoryHolder, "Grace");
+
+  // Unchanged lower score must skip writing state.json to flash.
+  let stateWrites = 0;
+  const origWrite = mock.storage.write;
+  mock.storage.write = (name, data, off, total) => {
+    if (name === "state.json") stateWrites += 1;
+    return origWrite(name, data, off, total);
+  };
+  await transport.rpc("record_score", { game: "memory", score: 3, name: "Low" });
+  mock.storage.write = origWrite;
+  assert.equal(stateWrites, 0, "Non-improving memory score must skip redundant state.json flash write");
+  assert.equal(mock.getState().bestMemory, 8);
+  assert.equal(mock.getState().bestMemoryHolder, "Grace");
 });
 
 test("Direct 352x352 FP uploads succeed without heatshrink", async (t) => {
@@ -934,12 +958,10 @@ test("Wave 3 Fix 4: concurrent record_score and fin_porthole preserve consistent
     compressed: false,
   });
   await transport.rpc("record_score", {
-    game: "ttt",
-    fuguWins: 9,
-    humanWins: 2,
-    draws: 1,
-    outcome: "fugu",
+    game: "memory",
+    score: 9,
     num: 1,
+    name: "WaveCheck",
   });
   await transport.rpc("record_score", {
     game: "dont-puff",
@@ -950,12 +972,14 @@ test("Wave 3 Fix 4: concurrent record_score and fin_porthole preserve consistent
   });
 
   const pingRes = await transport.rpc("get_state");
-  assert.equal(pingRes.state.fuguWins, 9);
+  assert.equal(pingRes.state.bestMemory, 9);
+  assert.equal(pingRes.state.bestMemoryHolder, "WaveCheck");
   assert.equal(pingRes.state.bestPearls, 18);
   assert.equal(pingRes.state.bestHolder, "WaveCheck");
   assert.equal(pingRes.guestbookCount, 1);
   assert.equal(pingRes.totalVisitors, 1);
   assert.equal(pingRes.guestbook[0].name, "WaveCheck");
+  assert.equal(pingRes.guestbook[0].bestMemory, 9);
   assert.equal(pingRes.guestbook[0].bestPearls, 18);
 });
 
@@ -1502,7 +1526,7 @@ test("slicedRendering 10x48px renders LUT2X unscaled 2x/4x sprites and 6-row 352
 
   const lbRender = mock.log.renders[2];
   assert.ok(lbRender.textEntries.some((t) => t.text === "REEF LEADERBOARD"));
-  assert.ok(lbRender.textEntries.some((t) => t.text === "REEF XO (F-H-D)"));
+  assert.ok(lbRender.textEntries.some((t) => t.text === "MEMORY RECORD"));
 
   // Legacy 250x250 slot is rejected by inspectPhotoFile and falls back cleanly to Reef Sticker (yellow sprite 5).
   mock.sandbox.FUGU.enqueueRender({ screen: "idle", stage: 0, featuredNum: 3 });
@@ -3111,15 +3135,16 @@ test("Idle stage 2 leaderboard fits all lines inside right column (x=384..788) a
   t.after(() => mock.destroy());
   mock.storage.write("fugu_sprites.bin", spritesPackBytes);
   mock.storage.writeJSON("state.json", {
-    fuguWins: 123,
-    humanWins: 456,
-    draws: 789,
+    bestMemory: 42,
+    bestMemoryHolder: "MMMMWWWW123456",
     bestPearls: 20,
     bestHolder: "MMMMWWWW123456",
   });
   mock.storage.write(".bootcde", BOOT_CODE);
   mock.coldBoot({ cause: "", pin: null });
-  await new Promise((r) => setTimeout(r, 140));
+  for (let w = 0; w < 20 && mock.log.renders.length < 1; w++) {
+    await new Promise((r) => setTimeout(r, 30));
+  }
 
   const transport = createBadgeTransport({
     customConnection: mock.connection,
@@ -3134,7 +3159,9 @@ test("Idle stage 2 leaderboard fits all lines inside right column (x=384..788) a
 
   mock.log.renders.length = 0;
   await transport.rpc("set_pose", { screen: "idle", stage: 2 });
-  await new Promise((r) => setTimeout(r, 140));
+  for (let w = 0; w < 20 && mock.log.renders.length < 1; w++) {
+    await new Promise((r) => setTimeout(r, 30));
+  }
   assert.ok(mock.log.renders.length >= 1);
   const lb = mock.log.renders[mock.log.renders.length - 1];
   for (const entry of lb.textEntries) {
@@ -3490,7 +3517,7 @@ test("Guestbook editNum reuses photo slot, Keep Existing Photo skips upload, arc
   assert.equal(aRes.slot, 0);
 
   await transport.rpc("record_score", { game: "dont-puff", outcome: "banked", pearls: 15, num: 1, name: "Alice" });
-  await transport.rpc("record_score", { game: "ttt", outcome: "human", num: 1, name: "Alice" });
+  await transport.rpc("record_score", { game: "memory", score: 6, num: 1, name: "Alice" });
 
   for (let i = 2; i <= 19; i++) {
     await transport.uploadGuestbookEntry({ name: i === 2 ? "Guest" : `V${i}`, note: `Hi ${i}`, sticker: "starfish" });
@@ -3505,7 +3532,7 @@ test("Guestbook editNum reuses photo slot, Keep Existing Photo skips upload, arc
   assert.equal(promScore.promoted, true);
   assert.equal(mock.getGuestbook().entries[0].num, 1);
   assert.equal(mock.getGuestbook().entries[0].bestPearls, 19);
-  assert.equal(mock.getGuestbook().entries[0].tttWins, 1);
+  assert.equal(mock.getGuestbook().entries[0].bestMemory, 6);
 
   // Edit Alice (#1) with keepPhoto: true -> preserves p_0.img, slot 0, and scores without increasing totalVisitors.
   const keepRes = await transport.uploadGuestbookEntry({
@@ -3542,7 +3569,7 @@ test("Guestbook editNum reuses photo slot, Keep Existing Photo skips upload, arc
   assert.equal(showSingle.num, 1);
   await new Promise((r) => setTimeout(r, 80));
   const singleTexts = mock.log.renders[mock.log.renders.length - 1].texts;
-  assert.ok(singleTexts.some((s) => s.includes("ALICE2 * 1W 19P")), `Expected personal scores on idle banner, got ${JSON.stringify(singleTexts)}`);
+  assert.ok(singleTexts.some((s) => s.includes("ALICE2 * 6M 19P")), `Expected personal scores on idle banner, got ${JSON.stringify(singleTexts)}`);
 
   mock.log.renders.length = 0;
   const showRand = await transport.rpc("show_guest", { screen: "pair", num: 1, num2: 3 });
@@ -3550,7 +3577,7 @@ test("Guestbook editNum reuses photo slot, Keep Existing Photo skips upload, arc
   assert.equal(showRand.nums.length, 2);
   await new Promise((r) => setTimeout(r, 80));
   const pairTexts = mock.log.renders[mock.log.renders.length - 1].texts;
-  assert.ok(pairTexts.some((s) => s.includes("ALICE2 * 1W 19P")), `Expected personal scores on pair banner, got ${JSON.stringify(pairTexts)}`);
+  assert.ok(pairTexts.some((s) => s.includes("ALICE2 * 6M 19P")), `Expected personal scores on pair banner, got ${JSON.stringify(pairTexts)}`);
 
   const showRandDeck = await transport.rpc("show_guest", { random: true });
   assert.equal(showRandDeck.screen, "pair");
@@ -3650,12 +3677,30 @@ test("Zero-alloc setUploadLeds updates perimeter progress cleanly and index/app 
   assert.match(html, /width="352" height="352"/);
   assert.match(appJs, /Send Name & Photo/);
   assert.match(appJs, /Send Name & Sticker/);
-  assert.match(appJs, /playHumanOnly/);
-  assert.match(appJs, /turn_human/);
-  assert.match(appJs, /turn_fugu/);
-  assert.match(appJs, /playFuguTurn/);
+  assert.match(appJs, /flushMemoryScoreToBadge/);
+  assert.match(appJs, /mem_tap/);
+  assert.match(appJs, /mem_err/);
+  assert.match(appJs, /mem_seq/);
   assert.match(appJs, /fetchDeviceLog/);
   assert.match(appJs, /Log In \/ Edit/);
+
+  const gamesJs = fs.readFileSync(path.join(ROOT, "js/games.js"), "utf8");
+  const simJs = fs.readFileSync(path.join(ROOT, "js/simulator.js"), "utf8");
+  for (const [label, txt] of [
+    ["index.html", html],
+    ["styles.css", css],
+    ["js/app.js", appJs],
+    ["js/games.js", gamesJs],
+    ["js/simulator.js", simJs],
+    ["badge/fugu_badge_app.js", BOOT_CODE],
+    ["README.md", readme],
+  ]) {
+    assert.equal(
+      /tictactoe|TicTacToeGame|Puffer Tac Toe|fuguWins|humanWins|REEF XO|topTtt/i.test(txt),
+      false,
+      `Removed Tic Tac Toe reference found in ${label}`
+    );
+  }
 
   for (const [label, txt] of [
     ["index.html", html],
@@ -3673,7 +3718,7 @@ test("Zero-alloc setUploadLeds updates perimeter progress cleanly and index/app 
   }
 });
 
-test("Strobe-free 8-LED C-arc engine never calls setLEDs(1), drives ARC_IDX 1..8, and supports probe_idx & turn_human/turn_fugu", async (t) => {
+test("Strobe-free 8-LED C-arc engine never calls setLEDs(1), drives ARC_IDX 1..8, and supports probe_idx & win_human/mem LED cues", async (t) => {
   const mock = createMockBadgeRuntime({
     bootCode: BOOT_CODE,
     firmwareVersion: "2v30",
@@ -3719,31 +3764,24 @@ test("Strobe-free 8-LED C-arc engine never calls setLEDs(1), drives ARC_IDX 1..8
   assert.equal(mock.sandbox.Badge.ledOn, false);
   assert.equal(mock.sandbox.LED_EN.value, 0);
 
-  // turn_human -> cyan sweep, outcome:"human" -> golden ripple, turn_fugu -> coral-amber, outcome:"fugu" -> crimson/magenta, draw -> split arc.
-  await transport.rpc("led_fx", { kind: "turn_human", cell: 0, outcome: null });
+  // win_human -> kelp emerald ripple; mem_tap -> corner cyan; mem_err -> red/orange across all 10 LEDs.
+  await transport.rpc("led_fx", { kind: "win_human", outcome: "banked" });
+  await mock.advanceTimeAsync(400);
   strip = readStripRgb(mock.sandbox.Badge.ledArray);
   assert.equal(strip[0].every((v) => v === 0) && strip[9].every((v) => v === 0), true);
-  assert.ok(strip[1][2] > strip[1][0], "turn_human must glow cyan");
+  assert.ok(strip[4][1] > strip[4][0], "Human banked victory must pulse kelp emerald ripple");
 
-  await transport.rpc("led_fx", { kind: "turn_human", cell: 2, outcome: "human" });
-  await mock.advanceTimeAsync(600);
+  await transport.rpc("led_fx", { kind: "mem_tap", s: "0" });
   strip = readStripRgb(mock.sandbox.Badge.ledArray);
-  assert.ok(strip[4][1] > strip[4][0], "Human victory transition must shift to kelp emerald ripple");
+  assert.ok(strip[0][2] > 0 && strip[0][1] > 0 && strip[0][0] === 0, "mem_tap corner 0 must start with soft cyan glow at frame 0");
+  await mock.advanceTimeAsync(75);
+  strip = readStripRgb(mock.sandbox.Badge.ledArray);
+  assert.ok(strip[0][2] > 150 && strip[0][1] > 120, "mem_tap corner 0 must reach peak cyan glow after 60ms fade-in");
 
-  await transport.rpc("led_fx", { kind: "turn_fugu", cell: 4, outcome: null });
+  await transport.rpc("led_fx", { kind: "mem_err", r: 255, g: 60, b: 20 });
+  await mock.advanceTimeAsync(150);
   strip = readStripRgb(mock.sandbox.Badge.ledArray);
-  assert.equal(strip[0].every((v) => v === 0) && strip[9].every((v) => v === 0), true);
-  assert.ok(strip[8][0] > strip[8][2], "turn_fugu must glow coral-amber");
-
-  await transport.rpc("led_fx", { kind: "turn_fugu", cell: 8, outcome: "fugu" });
-  await mock.advanceTimeAsync(600);
-  strip = readStripRgb(mock.sandbox.Badge.ledArray);
-  assert.ok(strip[4][0] > strip[4][1] && strip[4][2] > 0, "Fugu win must pulse coral-amber ripple");
-
-  await transport.rpc("led_fx", { kind: "turn_human", cell: 1, outcome: "draw" });
-  await mock.advanceTimeAsync(600);
-  strip = readStripRgb(mock.sandbox.Badge.ledArray);
-  assert.ok(strip[1][2] > strip[1][0] && strip[8][0] > strip[8][2], "Draw finale must split ice-white bottom vs coral-amber top");
+  assert.ok(strip[0][0] > 70 && strip[9][0] > 70, "mem_err must pulse red/orange across all 10 LEDs");
 
   // probe_idx lights ONLY the requested physical index (including 0 and 9!).
   for (const probeIdx of [0, 5, 9]) {
@@ -4599,15 +4637,6 @@ test("Round 1 Firmware LED effects & custom refinements execute cleanly at 82% m
   await mock.advanceTimeAsync(600);
   assert.equal(mock.sandbox.Badge.ledOn, false);
 
-  await tr.rpc("led_fx", { kind: "turn_human", cell: 0, outcome: null });
-  await mock.advanceTimeAsync(180);
-  assert.ok(rgbAt(1)[2] > rgbAt(6)[2] && rgbAt(6)[0] > 0);
-  await mock.advanceTimeAsync(620);
-  assert.ok(rgbAt(3)[0] > rgbAt(3)[2], "Spine LEDs pulse coral_amber.b during Fugu think window");
-  await tr.rpc("led_fx", { kind: "turn_fugu", cell: 4, outcome: null });
-  await mock.advanceTimeAsync(180);
-  assert.ok(rgbAt(6)[0] > rgbAt(1)[0], "Fugu turn puts coral_amber on top LEDs 4..7");
-
   await tr.rpc("led_fx", { kind: "new_match" });
   await mock.advanceTimeAsync(300);
   assert.ok(rgbAt(3)[1] > rgbAt(3)[0]);
@@ -4618,9 +4647,9 @@ test("Round 1 Firmware LED effects & custom refinements execute cleanly at 82% m
   await mock.advanceTimeAsync(300);
   assert.ok(rgbAt(2)[2] > rgbAt(2)[1] && rgbAt(2)[0] > rgbAt(2)[1], "Mercy swap sweeps in mercy_purple");
 
-  await tr.rpc("led_fx", { kind: "draw" });
+  await tr.rpc("led_fx", { kind: "win_human", outcome: "banked" });
   await mock.advanceTimeAsync(400);
-  assert.ok(rgbAt(0)[2] > rgbAt(0)[0] && rgbAt(7)[0] > rgbAt(7)[2]);
+  assert.ok(rgbAt(3)[1] > rgbAt(3)[0], "Banked finale pulses kelp emerald");
   await mock.advanceTimeAsync(2500);
   assert.equal(mock.sandbox.Badge.ledOn, false);
 });
@@ -9667,8 +9696,12 @@ test("Build v4: BTN1 short vs 1s+ long-press Leaderboard (both boards, debounce,
       `Long press on ${cfg.boardName} must render FUGU REEF LEADERBOARD`
     );
     assert.ok(
-      mock.log.renders[0].textEntries.some((e) => e.text === "Reef Tally (Fugu, Human, Draw)"),
-      `Leaderboard on ${cfg.boardName} must render Reef Tally (Fugu, Human, Draw)`
+      mock.log.renders[0].textEntries.some((e) => e.text === "REEF MEMORY"),
+      `Leaderboard on ${cfg.boardName} must render REEF MEMORY panel`
+    );
+    assert.ok(
+      mock.log.renders[0].textEntries.some((e) => e.text === "BEST STREAK"),
+      `Leaderboard on ${cfg.boardName} must render BEST STREAK`
     );
     assert.ok(
       mock.log.renders[0].textEntries.some((e) => e.text === "googlechromelabs.github.io/fugu-badge"),
@@ -9733,7 +9766,7 @@ test("Build v4: BTN1 short vs 1s+ long-press Leaderboard (both boards, debounce,
   await lbMock.advanceTimeAsync(2000);
   const emptyLb = lbMock.log.renders[lbMock.log.renders.length - 1];
   assert.ok(emptyLb.textEntries.some((e) => e.text === "FUGU REEF LEADERBOARD"));
-  assert.ok(emptyLb.textEntries.some((e) => e.text === "No guest matches yet!"));
+  assert.ok(emptyLb.textEntries.some((e) => e.text === "No streaks saved yet!"));
   assert.ok(emptyLb.textEntries.some((e) => e.text === "No pearls banked yet!"));
   assert.ok(emptyLb.textEntries.some((e) => e.text === "Hold BTN1 1s+ for scores"));
   assert.equal(
@@ -9744,32 +9777,32 @@ test("Build v4: BTN1 short vs 1s+ long-press Leaderboard (both boards, debounce,
   const trophyStrips = emptyLb.imageEntries.filter((e) => e.width === 132 && e.x === 16);
   assert.equal(trophyStrips.reduce((s, e) => s + e.height, 0), 132, "Leaderboard must draw 1.5x (132x132) trophy Fugu at x=16");
 
-  // Seed hot + archive entries testing all TTT & Pearls tie-breakers
-  lbMock.storage.writeJSON("state.json", { fuguWins: 9, humanWins: 6, draws: 4, bestPearls: 19, bestHolder: "ArchChamp" });
+  // Seed hot + archive entries testing all Reef Memory & Pearls tie-breakers
+  lbMock.storage.writeJSON("state.json", { bestMemory: 12, bestMemoryHolder: "ArchChamp", bestPearls: 19, bestHolder: "ArchChamp" });
   lbMock.storage.writeJSON("guestbook.json", {
     totalVisitors: 5,
     head: 5,
     archiveCount: 2,
     entries: [
-      { num: 5, name: "TieHigh", note: "Tie newer", slot: null, sticker: "crab", tttWins: 3, tttDraws: 1, tttLosses: 1, bestPearls: 12 },
-      { num: 4, name: "TieLow", note: "Tie older", slot: null, sticker: "crab", tttWins: 3, tttDraws: 1, tttLosses: 2, bestPearls: 12 },
-      { num: 3, name: "HotMid", note: "Mid", slot: null, sticker: "starfish", tttWins: 2, tttDraws: 2, tttLosses: 0, bestPearls: 15 },
+      { num: 5, name: "TieHigh", note: "Tie newer", slot: null, sticker: "crab", bestMemory: 7, bestPearls: 12 },
+      { num: 4, name: "TieLow", note: "Tie older", slot: null, sticker: "crab", bestMemory: 7, bestPearls: 12 },
+      { num: 3, name: "HotMid", note: "Mid", slot: null, sticker: "starfish", bestMemory: 5, bestPearls: 15 },
     ],
   });
   lbMock.storage.writeJSON("gb_archive.json", [
-    { num: 2, name: "ArchChamp", note: "Archived #1", slot: null, sticker: "happy-fugu", tttWins: 5, tttDraws: 0, tttLosses: 0, bestPearls: 19 },
-    { num: 1, name: "Fourth", note: "Outside top 3", slot: null, sticker: "happy-fugu", tttWins: 1, tttDraws: 0, tttLosses: 3, bestPearls: 5 },
+    { num: 2, name: "ArchChamp", note: "Archived #1", slot: null, sticker: "happy-fugu", bestMemory: 12, bestPearls: 19 },
+    { num: 1, name: "Fourth", note: "Outside top 3", slot: null, sticker: "happy-fugu", bestMemory: 2, bestPearls: 5 },
   ]);
   lbMock.log.renders.length = 0;
   lbMock.sandbox.FUGU.enqueueRender({ screen: "leaderboard" });
   await lbMock.advanceTimeAsync(2000);
   const fullLb = lbMock.log.renders[lbMock.log.renders.length - 1];
   const texts = fullLb.textEntries.map((e) => e.text);
-  assert.ok(texts.includes("9 - 6 - 4"));
+  assert.ok(texts.includes("12 (ArchChamp)"));
   assert.ok(texts.includes("19 (ArchChamp)"));
-  assert.ok(texts.includes("1. ARCHCHAMP  5W 0D"), `Expected archived #1 TTT, got ${JSON.stringify(texts)}`);
-  assert.ok(texts.includes("2. TIEHIGH  3W 1D"), "Fewer losses tie-breaker must rank TieHigh #2");
-  assert.ok(texts.includes("3. TIELOW  3W 1D"));
+  assert.ok(texts.includes("1. ARCHCHAMP  12 Streak"), `Expected archived #1 Reef Memory, got ${JSON.stringify(texts)}`);
+  assert.ok(texts.includes("2. TIEHIGH  7 Streak"), "Newer guest num tie-breaker must rank TieHigh #2 for Reef Memory");
+  assert.ok(texts.includes("3. TIELOW  7 Streak"));
   assert.equal(texts.some((s) => s.includes("FOURTH")), false, "4th-ranked player must not appear in Top 3");
   assert.ok(texts.includes("1. ARCHCHAMP  19 Pearls"));
   assert.ok(texts.includes("2. HOTMID  15 Pearls"));
@@ -11147,9 +11180,8 @@ test("Build v6: 14-char wide guestbook name ('WWWWWWWWWWWWWW') fits pills on idl
   t.after(() => mock.destroy());
   mock.storage.write("fugu_sprites.bin", buildSpritesPack(entries));
   mock.storage.writeJSON("state.json", {
-    fuguWins: 7,
-    humanWins: 5,
-    draws: 2,
+    bestMemory: 14,
+    bestMemoryHolder: wideName,
     bestPearls: 20,
     bestHolder: wideName,
   });
@@ -11157,8 +11189,8 @@ test("Build v6: 14-char wide guestbook name ('WWWWWWWWWWWWWW') fits pills on idl
     totalVisitors: 2,
     head: 2,
     entries: [
-      { num: 2, name: wideName, note: "Wide name check", slot: null, sticker: "happy-fugu", tttWins: 9, tttDraws: 1, bestPearls: 20 },
-      { num: 1, name: "IIIIIIIIIIIIII", note: "Narrow", slot: null, sticker: "crab", tttWins: 1, bestPearls: 5 },
+      { num: 2, name: wideName, note: "Wide name check", slot: null, sticker: "happy-fugu", bestMemory: 14, bestPearls: 20 },
+      { num: 1, name: "IIIIIIIIIIIIII", note: "Narrow", slot: null, sticker: "crab", bestMemory: 4, bestPearls: 5 },
     ],
   });
   mock.sandbox.FUGU.start();
@@ -11193,14 +11225,16 @@ test("Build v6: 14-char wide guestbook name ('WWWWWWWWWWWWWW') fits pills on idl
       assert.equal(/^#\d+:/.test(banner.text), false, "Puff banner must drop #N: prefix");
       assert.ok(measureVectorString(banner.text, banner.fontSize) <= 352, `Puff pill text overflow: fs=${banner.fontSize}`);
     } else if (job.screen === "leaderboard") {
-      const tttLine = r.textEntries.find((e) => e.text.includes(wideName) && e.text.includes("9W"));
+      const memLine = r.textEntries.find((e) => e.text.includes(wideName) && e.text.includes("14 Streak"));
       const pearlLine = r.textEntries.find((e) => e.text.includes(wideName) && e.text.includes("20 Pearls"));
-      assert.ok(tttLine && pearlLine, "Leaderboard must display full 14-char wideName on both Top 3 lists");
-      assert.ok(measureVectorString(tttLine.text, tttLine.fontSize) <= 356);
+      assert.ok(memLine && pearlLine, "Leaderboard must display full 14-char wideName on both Top 3 lists");
+      assert.ok(measureVectorString(memLine.text, memLine.fontSize) <= 356);
       assert.ok(measureVectorString(pearlLine.text, pearlLine.fontSize) <= 356);
     } else if (job.screen === "idle" && job.stage === 2) {
+      const memHolderLine = r.textEntries.find((e) => e.text === `14 (${wideName})`);
       const holderLine = r.textEntries.find((e) => e.text === `20 (${wideName})`);
-      assert.ok(holderLine, "Idle stage 2 must keep full 14-char bestHolder");
+      assert.ok(memHolderLine && holderLine, "Idle stage 2 must keep full 14-char bestMemoryHolder and bestHolder");
+      assert.ok(measureVectorString(memHolderLine.text, memHolderLine.fontSize) <= 208, `Idle stage 2 bestMemoryHolder overflow: fs=${memHolderLine.fontSize}`);
       assert.ok(measureVectorString(holderLine.text, holderLine.fontSize) <= 208, `Idle stage 2 bestHolder overflow: fs=${holderLine.fontSize}`);
     }
   }
@@ -12718,7 +12752,7 @@ test("Build v8: transport rpc({ waitForTransfer: true }) waits behind withTransf
 
   const scorePromise = tx.rpc(
     "record_score",
-    { game: "ttt", outcome: "human", name: "Coral" },
+    { game: "memory", score: 5, name: "Coral" },
     undefined,
     { waitForTransfer: true }
   );
@@ -12729,7 +12763,7 @@ test("Build v8: transport rpc({ waitForTransfer: true }) waits behind withTransf
   const [upRes, scRes] = await Promise.all([uploadPromise, scorePromise]);
   assert.equal(upRes.ok, true);
   assert.equal(scRes.ok, true);
-  assert.equal(scRes.state.humanWins, 1);
+  assert.equal(scRes.state.bestMemory, 5);
   assert.ok(
     events.lastIndexOf("upload:chunk") < events.indexOf("rpc:record_score"),
     "record_score must execute strictly after all upload chunks finish"
@@ -12762,14 +12796,14 @@ test("Build v8: transport rpc({ waitForTransfer: true }) waits behind withTransf
     indices: new Uint8Array(PORTHOLE_SIZE * PORTHOLE_SIZE).fill(2),
   });
   await new Promise((r) => setTimeout(r, 15));
-  const waitingRpc = tx2.rpc("record_score", { game: "ttt", outcome: "human" }, undefined, { waitForTransfer: true });
+  const waitingRpc = tx2.rpc("record_score", { game: "memory", score: 3 }, undefined, { waitForTransfer: true });
   await tx2.disconnect();
   releaseGate2();
   await assert.rejects(() => waitingRpc, /disconnected/i);
   await up2.catch(() => {});
 });
 
-test("Build v8: immediate Guestbook login during upload, concurrent score sync, rollback on failure, TTT portrait tiles, and Don't Puff clam/pearl/puffer visuals", async (t) => {
+test("Build v8: immediate Guestbook login during upload, concurrent Reef Memory score sync, rollback on failure, and Don't Puff clam/pearl/puffer visuals", async (t) => {
   const { elMap, documentObj, storageMap } = setupSelfTestDom(t, { hash: "#guestbook", withLocalStorage: true });
   const $id = (id) => documentObj.getElementById(id);
 
@@ -12787,6 +12821,7 @@ test("Build v8: immediate Guestbook login during upload, concurrent score sync, 
 
   let resolveUpload;
   const recordedRpcs = [];
+  appState.hasFugu = true;
   appState.transport = {
     isConnected: () => true,
     isTransferBusy: () => false,
@@ -12797,11 +12832,28 @@ test("Build v8: immediate Guestbook login during upload, concurrent score sync, 
       });
     },
     async rpc(op, params, _timeout, opts) {
-      recordedRpcs.push({ op, params: { ...params }, waitForTransfer: Boolean(opts && opts.waitForTransfer) });
+      recordedRpcs.push({
+        op,
+        params: { ...params },
+        waitForTransfer: Boolean(opts && opts.waitForTransfer),
+        compact: Boolean(opts && opts.compact),
+      });
       return {
         ok: true,
-        state: { fuguWins: 0, humanWins: 1, draws: 0, bestPearls: params.pearls || 0, bestHolder: params.name || "Coral" },
-        entry: { num: params.num || 7, name: params.name || "Coral", note: "Live demo!", slot: 2, tttWins: 1, bestPearls: params.pearls || 0 },
+        state: {
+          bestMemory: params.score || 0,
+          bestMemoryHolder: params.name || "Coral",
+          bestPearls: params.pearls || 0,
+          bestHolder: params.name || "Coral",
+        },
+        entry: {
+          num: params.num || 7,
+          name: params.name || "Coral",
+          note: "Live demo!",
+          slot: 2,
+          bestMemory: params.score || 0,
+          bestPearls: params.pearls || 0,
+        },
       };
     },
   };
@@ -12815,24 +12867,28 @@ test("Build v8: immediate Guestbook login during upload, concurrent score sync, 
   assert.equal($id("top-session-state").textContent, "Logged In (Syncing)");
   assert.equal($id("top-session-text").textContent.includes("#null"), false);
   assert.equal($id("top-session-text").textContent.includes("#undefined"), false);
+  assert.equal($id("top-session-avatar").hidden, false, "Logged-in bar avatar must appear immediately while uploading");
   assert.equal(storageMap.has("fugu_active_profile"), false, "Pending profile must not persist to localStorage before upload confirms");
 
-  // 2. Immediately play Puffer Tac Toe while upload is still in flight -> 'X' renders circular e-ink porthole canvas!
-  appMod.applyRoute("tictactoe");
-  appState.tttGame.board = ["X", "X", null, "O", "O", null, null, null, null];
-  appMod.renderTicTacToe();
-  const tttBoard = $id("ttt-board");
-  assert.equal(tttBoard.children[0].dataset.hasPhoto, "true");
-  assert.equal(tttBoard.children[0].children.length, 1);
-  assert.equal(tttBoard.children[0].children[0].tagName, "CANVAS");
-  assert.equal(tttBoard.children[0].children[0].className, "ttt-profile-canvas");
-  assert.ok(tttBoard.children[0].children[0].lastPutImageData, "TTT profile canvas must receive calibrated e-ink portrait pixels");
-  assert.match(tttBoard.children[3].innerHTML, /<svg /);
+  // 2. Immediately play Reef Memory while upload is still in flight -> round_clear does NOT fire record_score,
+  //    then miss flushes score behind pending upload and saves with confirmed num=7!
+  appMod.applyRoute("memory");
+  appState.memScoreSynced = false;
+  appState.memGame.reset();
+  appState.memGame.sequence = [{ type: "tap", from: 0, to: 0 }];
+  appState.memGame.round = 1;
+  appState.memGame.status = "awaiting_input";
+  appMod.handleMemoryInput({ type: "tap", from: 0, to: 0 });
+  appMod.cancelMemoryPlayback();
+  assert.equal(appState.memGame.score, 1);
+  assert.equal(recordedRpcs.length, 0, "round_clear must NOT fire record_score");
 
-  // Win the TTT match while upload is still running -> score waits for upload then saves with confirmed num=7!
-  const movePromise = appMod.handleTttMove(2);
+  appState.memGame.nextRound();
+  appState.memGame.markReadyForInput();
+  const wrongCorner = appState.memGame.sequence[0].from === 0 ? 3 : 0;
+  appMod.handleMemoryInput({ type: "tap", from: wrongCorner, to: wrongCorner });
   await Promise.resolve();
-  assert.equal(recordedRpcs.length, 0, "Score RPC must wait for pending Guestbook upload before firing");
+  assert.equal(recordedRpcs.length, 0, "End-of-run memory score RPC must wait for pending Guestbook upload before firing");
 
   // Complete the Guestbook upload with assigned visitor #7.
   resolveUpload({
@@ -12844,20 +12900,21 @@ test("Build v8: immediate Guestbook login during upload, concurrent score sync, 
     guestbook: [{ num: 7, name: "Coral", note: "Live demo!", slot: 2 }],
   });
   await submitPromise;
-  await movePromise;
+  await appState.scoreSyncChain;
   assert.equal(appState.activeProfile.num, 7);
   assert.equal(appState.activeProfile.pending, false);
   assert.equal(recordedRpcs.length, 1);
   assert.equal(recordedRpcs[0].op, "record_score");
+  assert.equal(recordedRpcs[0].params.game, "memory");
+  assert.equal(recordedRpcs[0].params.score, 1);
   assert.equal(recordedRpcs[0].params.num, 7, "Queued game score must receive confirmed visitor num=7");
   assert.equal(recordedRpcs[0].params.name, "Coral");
   assert.equal(recordedRpcs[0].waitForTransfer, true);
+  assert.equal(recordedRpcs[0].compact, true);
 
-  // Logging out reverts TTT 'X' cells cleanly back to plain 'X'.
+  // Logging out hides the logged-in bar portrait cleanly.
   appMod.setActiveProfile(null, null);
-  appMod.renderTicTacToe();
-  assert.equal(tttBoard.children[0].dataset.hasPhoto, undefined);
-  assert.equal(tttBoard.children[0].textContent, "X");
+  assert.equal($id("top-session-avatar").hidden, true);
 
   // 3. New-visitor upload failure rolls back tentative pending profile and drops upload-bound score (prevents wrong-guest attribution).
   recordedRpcs.length = 0;
@@ -12870,7 +12927,7 @@ test("Build v8: immediate Guestbook login during upload, concurrent score sync, 
   const failSubmit = appMod.handleGuestbookSubmit({ preventDefault() {} });
   await Promise.resolve();
   assert.equal(appState.activeProfile.pending, true);
-  const droppedScore = appMod.syncGameScoreToBadge({ game: "ttt", outcome: "human", name: "Alice" });
+  const droppedScore = appMod.syncGameScoreToBadge({ game: "memory", score: 4, name: "Alice" });
   rejectUpload(new Error("BLE write error"));
   await failSubmit;
   const dropRes = await droppedScore;
@@ -13066,10 +13123,8 @@ test("keepPhoto ignores unsaved latestIndices and sticker updates evict/bypass s
     num: 5,
   });
   appMod.loginGuestbookEntry({ num: 5, name: "Coral", note: "Sticker now", slot: null, sticker: "happy-fugu" });
-  appMod.applyRoute("tictactoe");
-  appState.tttGame.board = ["X", null, null, null, null, null, null, null, null];
-  appMod.renderTicTacToe();
-  assert.ok(appState.activeProfilePhoto, "Sticker entry must resolve a profile photo in TTT");
+  appMod.renderTopSessionAvatar();
+  assert.ok(appState.activeProfilePhoto, "Sticker entry must resolve a profile photo for session avatar");
   assert.equal(appState.activeProfilePhoto.sticker, "happy-fugu", "Reef Sticker must not be shadowed by stale num cache");
   assert.notDeepEqual(Array.from(appState.activeProfilePhoto.indices), Array.from(cachedSlot1));
 
@@ -14296,27 +14351,26 @@ test("Reef Memory firmware: swim screen with ifChanged/keepLeds, slice-deferred 
   assert.equal(mock.sandbox.__FUGU_UPLOADING__, 1, "mem_seq must pause .boot0 slices cleanly while LEDs flash");
   assert.equal(mock.sandbox.FUGU._status().ledActive, true, "mem_seq must start flashing immediately without waiting 7s for slices");
 
-  // Corner 0 (Cyan) must light immediately on physical LED 0!
-  const corner0Lit = ledHistory.find((h) => h.on && h.arr[2] > 150 && h.arr[0] > 120 && h.arr[1] < 20);
-  assert.ok(corner0Lit, "Corner 0 (Cyan) must light immediately on physical LED 0");
+  // Corner 0 (Cyan) starts immediately at frame 0 with a soft 60ms fade-in and peaks on physical LED 0.
+  const corner0Start = ledHistory.find((h) => h.on && h.arr[2] > 0 && h.arr[0] > 0 && h.arr[1] === 0);
+  assert.ok(corner0Start, "Corner 0 (Cyan) must start soft fade-in immediately on physical LED 0");
 
   // Firing NRF disconnect (abortUpload with up === null) while mem_seq is active must NOT unpause slices!
-  const seqStartMs = corner0Lit.at;
+  const seqStartMs = corner0Start.at;
   mock.sandbox.NRF.disconnect();
   assert.equal(mock.sandbox.__FUGU_UPLOADING__, 1, "abortUpload with up===null must not clear __FUGU_UPLOADING__ during active mem_seq");
 
-  // Advance 2100ms: tap (1000ms) + 750ms swipe + 350ms of 500ms gap -> mem_done must NOT fire early!
-  await mock.advanceTimeAsync(2100);
-  assert.equal(frames.some((f) => f && f.ev === "mem_done" && f.seq === 7), false, "750ms swipe step must not complete early at 2100ms");
+  // Advance 2400ms: tap (1000ms) + 1100ms Fill-Then-Drain swipe + 300ms of 500ms gap -> mem_done must NOT fire early!
+  await mock.advanceTimeAsync(2400);
+  assert.equal(frames.some((f) => f && f.ev === "mem_done" && f.seq === 7), false, "1100ms swipe step must not complete early at 2400ms");
 
-  // Advance another 250ms (2350ms total > 1000 + 1250 = 2250ms) -> mem_done fires!
-  await mock.advanceTimeAsync(250);
+  // Advance another 300ms (2700ms total > 1000 + 1600 = 2600ms) -> mem_done fires!
+  await mock.advanceTimeAsync(300);
   const doneFrame = frames.find((f) => f && f.ev === "mem_done" && f.seq === 7);
   assert.ok(doneFrame, "Firmware must emit non-colliding { ev: 'mem_done', seq: 7 }");
   assert.equal(doneFrame.id, undefined, "mem_done event frame must not include an RPC id field");
   assert.equal(mock.sandbox.__FUGU_UPLOADING__, undefined, "mem_seq completion must clear __FUGU_UPLOADING__ so slices resume");
 
-  // Verify strict 2-LED crossfade invariant during the 750ms 0->3 swipe (seqStartMs + 1000 .. seqStartMs + 1750):
   const litLeds = (arr) => {
     const out = [];
     for (let li = 0; li < 10; li++) {
@@ -14324,35 +14378,59 @@ test("Reef Memory firmware: swim screen with ifChanged/keepLeds, slice-deferred 
     }
     return out;
   };
-  const swipeSamples = ledHistory.filter(
-    (h) => h.on && h.at >= seqStartMs + 1000 && h.at < seqStartMs + 1750
-  );
-  assert.ok(swipeSamples.length >= 18, `Expected dense 30ms crossfade samples across 750ms swipe, got ${swipeSamples.length}`);
-  for (const sample of swipeSamples) {
-    const lit = litLeds(sample.arr);
-    assert.ok(lit.length >= 1 && lit.length <= 2, `Swipe crossfade must light at most 2 LEDs simultaneously, got [${lit.join(",")}] at +${sample.at - seqStartMs - 1000}ms`);
-    if (lit.length === 2) {
-      assert.equal(Math.abs(lit[1] - lit[0]), 1, `Simultaneously lit swipe LEDs must be adjacent, got [${lit.join(",")}]`);
-    }
+  const ledPeak = (arr, li) => Math.max(arr[li * 3], arr[li * 3 + 1], arr[li * 3 + 2]);
+
+  // Verify soft single-corner tap envelope on corner 0 (60ms gamma-2 fade-in, hold, 110ms fade-out over 500ms):
+  const tapSamples = ledHistory.filter((h) => h.on && h.at >= seqStartMs && h.at < seqStartMs + 500);
+  assert.ok(tapSamples.length >= 16, `Soft 500ms corner tap must tick at 20ms, got ${tapSamples.length} frames`);
+  const tapPeakSample = tapSamples.find((h) => h.at - seqStartMs >= 70 && h.at - seqStartMs <= 125);
+  assert.ok(tapPeakSample && ledPeak(tapPeakSample.arr, 0) >= 180, "Soft corner tap must reach peak cyan after 60ms fade-in");
+  assert.ok(ledPeak(tapSamples[0].arr, 0) < ledPeak(tapPeakSample.arr, 0), "Soft corner tap frame 0 must start dimmer than peak");
+  const tapTail = tapSamples.filter((h) => h.at - seqStartMs >= 400);
+  assert.ok(tapTail.length >= 3, "Soft corner tap must include multi-frame 110ms fade-out tail");
+  const tapTailPeaks = tapTail.map((h) => ledPeak(h.arr, 0));
+  assert.ok(tapTailPeaks[0] > tapTailPeaks[tapTailPeaks.length - 1], `Soft corner tap tail must fade smoothly (${tapTailPeaks.join(" -> ")})`);
+  for (let ti = 1; ti < tapTailPeaks.length; ti++) {
+    assert.ok(tapTailPeaks[ti] <= tapTailPeaks[ti - 1], `Soft corner tap fade-out must be monotonic (${tapTailPeaks.join(" -> ")})`);
   }
-  const soloStart = swipeSamples.find((h) => h.at - (seqStartMs + 1000) <= 55);
-  assert.deepEqual(litLeds(soloStart.arr), [0], "Swipe must begin with ONLY start LED 0 illuminated");
-  const cross01 = swipeSamples.find((h) => {
-    const lit = litLeds(h.arr);
-    return lit.length === 2 && lit[0] === 0 && lit[1] === 1;
+
+  // Verify 1100ms Fill-Then-Drain Ribbon default ([150, 120, 410, 120, 165, 330], gamma-2) across 0->3 swipe (seqStartMs + 1000 .. +2100):
+  const swipeStartAt = seqStartMs + 1000;
+  const swipeSamples = ledHistory.filter(
+    (h) => h.on && h.at >= swipeStartAt && h.at < swipeStartAt + 1100
+  );
+  assert.ok(swipeSamples.length >= 45, `Expected dense 20ms swipe samples across 1100ms swipe, got ${swipeSamples.length}`);
+
+  // Frame 0 (sub = 0) must illuminate ONLY LED 0 with non-zero start floor (never dark).
+  const frame0 = swipeSamples[0];
+  assert.ok(frame0 && frame0.at - swipeStartAt <= 20, "First swipe frame must occur at start of swipe");
+  assert.deepEqual(litLeds(frame0.arr), [0], "Swipe frame 0 must illuminate ONLY start LED 0 (never dark)");
+  assert.ok(ledPeak(frame0.arr, 0) > 0, "Swipe frame 0 must have non-zero brightness");
+
+  // Fill phase lights LEDs 0, 1, 2, 3 in sequence so all 4 edge LEDs glow simultaneously in the ~400..540ms overlap window.
+  const all4Sample = swipeSamples.find((h) => {
+    const dt = h.at - swipeStartAt;
+    return dt >= 425 && dt <= 525 && litLeds(h.arr).length === 4;
   });
-  const cross12 = swipeSamples.find((h) => {
-    const lit = litLeds(h.arr);
-    return lit.length === 2 && lit[0] === 1 && lit[1] === 2;
-  });
-  const cross23 = swipeSamples.find((h) => {
-    const lit = litLeds(h.arr);
-    return lit.length === 2 && lit[0] === 2 && lit[1] === 3;
-  });
-  assert.ok(cross01 && cross12 && cross23, "0->3 swipe must crossfade smoothly through adjacent pairs (0,1), (1,2), and (2,3)");
-  const soloEnd = swipeSamples.find((h) => h.at - (seqStartMs + 1000) >= 690);
-  assert.ok(soloEnd, "Swipe must sample the final solo hold window (>= 690ms)");
-  assert.deepEqual(litLeds(soloEnd.arr), [3], "Swipe must end with ONLY destination LED 3 illuminated (LED 2 fully faded out)");
+  assert.ok(all4Sample, "Fill-Then-Drain Ribbon default must light all 4 edge LEDs simultaneously (~425..525ms)");
+  assert.deepEqual(litLeds(all4Sample.arr), [0, 1, 2, 3], "Fill-Then-Drain Ribbon default must illuminate [0, 1, 2, 3] together");
+
+  // Drain phase fades LEDs 0, 1, 2 out in swipe direction (165ms tail), then destination LED 3 gets a full 330ms silky tail
+  // stepping all the way down through dim low-end PWM (<=6) before dark at 1100ms so it never blinks out abruptly.
+  const soloDestFade = swipeSamples.filter((h) => h.at - swipeStartAt >= 820);
+  assert.ok(soloDestFade.length >= 10, `Swipe must have extended solo fade-out tail for LED 3, got ${soloDestFade.length} frames`);
+  assert.deepEqual(litLeds(soloDestFade[0].arr), [3], "LEDs 0..2 must finish draining in swipe order leaving solo LED 3");
+  const tailPeaks = soloDestFade.map((h) => ledPeak(h.arr, 3));
+  assert.ok(tailPeaks[0] > tailPeaks[tailPeaks.length - 1], `LED 3 must smoothly fade downward (${tailPeaks.join(" -> ")})`);
+  assert.ok(
+    tailPeaks.some((p) => p >= 1 && p <= 6),
+    `Destination LED 3 must step through ultra-dim low-end PWM (1..6) instead of blinking out (${tailPeaks.join(" -> ")})`
+  );
+  for (let ti = 1; ti < tailPeaks.length; ti++) {
+    assert.ok(tailPeaks[ti] <= tailPeaks[ti - 1], `Destination fade-out must be monotonic with zero bounce (${tailPeaks.join(" -> ")})`);
+  }
+  const darkGapSample = ledHistory.find((h) => h.on && h.at >= swipeStartAt + 1100 && h.at < swipeStartAt + 1500);
+  assert.ok(darkGapSample && litLeds(darkGapSample.arr).length === 0, "LEDs must reach dark (0 lit) cleanly at 1100ms gap start");
 
   // Verify intermediate LEDs 1 and 2 carry shifted Cyan->Violet colors and LED 3 is Violet.
   const led1Lit = swipeSamples.some((h) => h.arr[3 + 1] > 15 && h.arr[3 + 2] > 80);
@@ -14406,21 +14484,73 @@ test("Reef Memory firmware: swim screen with ifChanged/keepLeds, slice-deferred 
     "connect static white flash must write LEDs once without redundant 60ms interval ticks"
   );
 
-  // Playing mem_tap swipe ("a") uses 750ms strict 2-LED crossfade, pauses slices via syncSlicePause, and restores cleanly.
+  // Playing single-corner mem_tap ("0") uses soft 60ms fade-in + 110ms fade-out at 20ms ticks over 380ms.
   ledHistory.length = 0;
+  const tapCornerStart = mock.sandbox.Date.now();
+  mock.sandbox.FUGU.fx("mem_tap", { s: "0" });
+  await mock.advanceTimeAsync(410);
+  assert.equal(mock.sandbox.FUGU._status().ledActive, false, "Single-corner mem_tap must finish cleanly after 380ms");
+  const tapCornerFrames = ledHistory.filter((h) => h.on);
+  assert.ok(tapCornerFrames.length >= 12, `Single-corner mem_tap must tick at 20ms over 380ms, got ${tapCornerFrames.length} frames`);
+  const tapCornerPeak = tapCornerFrames.find((h) => h.at - tapCornerStart >= 75 && h.at - tapCornerStart <= 150);
+  const tapCornerTail = tapCornerFrames.filter((h) => h.at - tapCornerStart >= 275);
+  assert.ok(tapCornerPeak && ledPeak(tapCornerFrames[0].arr, 0) > 0 && ledPeak(tapCornerFrames[0].arr, 0) < ledPeak(tapCornerPeak.arr, 0), "Single-corner mem_tap must ramp softly from frame 0 to peak");
+  assert.ok(tapCornerTail.length >= 3 && ledPeak(tapCornerTail[0].arr, 0) > ledPeak(tapCornerTail[tapCornerTail.length - 1].arr, 0), "Single-corner mem_tap must fade softly over final 110ms");
+
+  // Playing mem_tap swipe ("a") uses 1100ms Fill-Then-Drain Ribbon gamma-2 default at 20ms ticks, pauses slices, and restores cleanly.
+  ledHistory.length = 0;
+  const tapSwStart = mock.sandbox.Date.now();
   mock.sandbox.FUGU.fx("mem_tap", { s: "a" });
   assert.equal(mock.sandbox.__FUGU_UPLOADING__, 1, "mem_tap must pause slices via syncSlicePause");
-  await mock.advanceTimeAsync(780);
-  assert.equal(mock.sandbox.FUGU._status().ledActive, false, "mem_tap swipe must finish after 750ms");
+  await mock.advanceTimeAsync(900);
+  assert.equal(mock.sandbox.FUGU._status().ledActive, true, "1100ms mem_tap swipe must still be active at 900ms");
+  await mock.advanceTimeAsync(240);
+  assert.equal(mock.sandbox.FUGU._status().ledActive, false, "mem_tap swipe must finish after 1100ms");
   assert.equal(mock.sandbox.__FUGU_UPLOADING__, undefined, "mem_tap completion must clear __FUGU_UPLOADING__");
   const tapSwSamples = ledHistory.filter((h) => h.on);
-  assert.ok(tapSwSamples.length >= 18, `mem_tap swipe must run at 30ms ticks over 750ms, got ${tapSwSamples.length} frames`);
-  assert.ok(
-    tapSwSamples.every((h) => {
-      const lit = litLeds(h.arr);
-      return lit.length >= 1 && lit.length <= 2 && (lit.length < 2 || Math.abs(lit[1] - lit[0]) === 1);
-    }),
-    "mem_tap swipe must preserve strict 2-LED adjacent crossfade invariant"
+  assert.ok(tapSwSamples.length >= 45, `mem_tap swipe must run at 20ms ticks over 1100ms, got ${tapSwSamples.length} frames`);
+  assert.deepEqual(litLeds(tapSwSamples[0].arr), [0], "mem_tap swipe frame 0 must illuminate LED 0 (never dark)");
+  const tapSwAll4 = tapSwSamples.find((h) => h.at - tapSwStart >= 425 && h.at - tapSwStart <= 525 && litLeds(h.arr).length === 4);
+  assert.ok(tapSwAll4, "Default mem_tap swipe must match Fill-Then-Drain Ribbon lighting all 4 edge LEDs");
+
+  // 6-element runtime override `p` allows customizing the final destination LED tail independently (e.g. 420ms -> 1190ms total).
+  ledHistory.length = 0;
+  mock.sandbox.FUGU.fx("mem_tap", { s: "a", p: [150, 120, 410, 120, 165, 420] });
+  await mock.advanceTimeAsync(1120);
+  assert.equal(mock.sandbox.FUGU._status().ledActive, true, "6-element override with 420ms final tail must still be active at 1120ms");
+  await mock.advanceTimeAsync(100);
+  assert.equal(mock.sandbox.FUGU._status().ledActive, false, "6-element override with 420ms final tail must finish after 1190ms");
+
+  // Custom runtime envelope `p` supports Overlapping Crossfade Wave ([150,200,230,200,295], 1125ms) as an override!
+  ledHistory.length = 0;
+  const waveStart = mock.sandbox.Date.now();
+  mock.sandbox.FUGU.fx("mem_tap", { s: "a", p: [150, 200, 230, 200, 295] });
+  await mock.advanceTimeAsync(1160);
+  assert.equal(mock.sandbox.FUGU._status().ledActive, false, "Crossfade Wave override must finish after 1125ms");
+  const waveOverlap = ledHistory.find((h) => h.on && h.at - waveStart >= 740 && h.at - waveStart <= 775);
+  assert.ok(waveOverlap && ledPeak(waveOverlap.arr, 3) >= 180 && ledPeak(waveOverlap.arr, 2) >= 40, "Crossfade Wave override must overlap LED 2 & LED 3 at ~750ms");
+
+  // Custom envelope with non-1100ms total (600ms) drives BOTH mem_tap duration AND mem_seq step duration + linear curve c:1!
+  ledHistory.length = 0;
+  const shortStart = mock.sandbox.Date.now();
+  mock.sandbox.FUGU.fx("mem_tap", { s: "a", p: [100, 100, 200, 100, 100], c: 1 });
+  await mock.advanceTimeAsync(640);
+  assert.equal(mock.sandbox.FUGU._status().ledActive, false, "Custom 600ms mem_tap envelope must finish at 600ms (not 1100ms)");
+  const linMid = ledHistory.find((h) => h.on && h.at - shortStart >= 45 && h.at - shortStart <= 65);
+  ledHistory.length = 0;
+  const g2Start = mock.sandbox.Date.now();
+  mock.sandbox.FUGU.fx("mem_tap", { s: "a", p: [100, 100, 200, 100, 100], c: 2 });
+  await mock.advanceTimeAsync(640);
+  const g2Mid = ledHistory.find((h) => h.on && h.at - g2Start >= 45 && h.at - g2Start <= 65);
+  assert.ok(linMid && g2Mid && ledPeak(linMid.arr, 0) > ledPeak(g2Mid.arr, 0), "Linear curve (c:1) must produce brighter mid-ramp PWM than gamma-2 (c:2)");
+
+  const customSeqDoneBefore = frames.filter((f) => f && f.ev === "mem_done" && f.seq === 19).length;
+  mock.sandbox.FUGU.fx("mem_seq", { s: "a", seq: 19, p: [100, 100, 200, 100, 100] });
+  await mock.advanceTimeAsync(1160);
+  assert.equal(
+    frames.filter((f) => f && f.ev === "mem_done" && f.seq === 19).length,
+    customSeqDoneBefore + 1,
+    "Custom 600ms mem_seq envelope must finish after 600ms + 500ms gap = 1100ms (not 1600ms)"
   );
 
   // Playing mem_err flashes all 10 physical LEDs 0..9 in random red/orange without touching e-ink.
@@ -14562,16 +14692,31 @@ test("Reef Memory Web UI, blocker SVGs, setupSelfTestDom safety, and strict same
   assert.match(memSectionMatch[0], /<span class="mem-pair-label">Left<\/span>/, "Swipe pairs must include Left label");
   assert.match(memSectionMatch[0], /<span class="mem-pair-label">Top<\/span>/, "Swipe pairs must include Top label");
 
-  // Cross-layer color & timing parity check across js/games.js, styles.css, index.html, and badge/fugu_badge_app.js!
+  // Cross-layer color, ordering & timing parity check across js/games.js, styles.css, index.html, and badge/fugu_badge_app.js!
   const { MEMORY_CORNER_COLORS, MEMORY_SWIPE_STEP_MS } = await import("../js/games.js");
   const stylesCssSrc = fs.readFileSync(new URL("../styles.css", import.meta.url), "utf8");
   assert.equal(MEMORY_CORNER_COLORS[9].hex, "#afee1a");
   assert.deepEqual(Array.from(MEMORY_CORNER_COLORS[9].rgb), [175, 238, 26]);
-  assert.equal(MEMORY_SWIPE_STEP_MS, 750);
+  assert.equal(MEMORY_SWIPE_STEP_MS, 1100);
   assert.match(stylesCssSrc, /\[data-corner="9"\][\s\S]*?--orb-color:\s*#afee1a[\s\S]*?--orb-rgb:\s*175,\s*238,\s*26/);
   assert.match(memSectionMatch[0], /--dot:#afee1a/);
   assert.match(BOOT_CODE, /MEM_C\s*=\s*new Uint8Array\(\[0,195,255,\s*155,85,255,\s*25,230,140,\s*175,238,26\]\)/);
-  assert.match(BOOT_CODE, /MEM_SW\s*=\s*750/);
+  assert.match(BOOT_CODE, /MEM_SW\s*=\s*1100/);
+  assert.match(BOOT_CODE, /MEM_ENV\s*=\s*\[150,\s*120,\s*410,\s*120,\s*165,\s*330\]/);
+  const navMatch = indexHtmlSrc.match(/<nav class="primary-nav"[\s\S]*?<\/nav>/);
+  assert.ok(navMatch, "index.html must include primary nav");
+  assert.ok(
+    navMatch[0].indexOf('data-route="memory"') < navMatch[0].indexOf('data-route="dont-puff"'),
+    "Reef Memory must be the first game in primary navigation"
+  );
+  const hubCardsMatch = indexHtmlSrc.match(/<div class="grid-cards">[\s\S]*?<\/div>/);
+  assert.ok(hubCardsMatch, "index.html must include Hub feature cards");
+  assert.ok(
+    hubCardsMatch[0].indexOf("2. Reef Memory") < hubCardsMatch[0].indexOf("3. Don't Puff!"),
+    "Reef Memory must be the first game on Hub feature cards"
+  );
+  assert.match(indexHtmlSrc, /href="#memory"[^>]*>Play Reef Memory<\/a>/, "Hub hero CTA must point to Reef Memory");
+  assert.equal(indexHtmlSrc.includes('id="view-tictactoe"'), false, "Tic Tac Toe section must be removed from index.html");
 
   // Verify end-of-game blocker status uses plain creature phrase ("An octopus blocked Fugu on round 5.") with no color adjectives.
   appMod.appState.memGame.round = 5;
@@ -14626,6 +14771,54 @@ test("Reef Memory Web UI, blocker SVGs, setupSelfTestDom safety, and strict same
   await stageEl.emit("pointerdown", { pointerId: 1, pointerType: "touch", clientX: 505, clientY: 130, target: stageEl });
   await stageEl.emit("pointerup", { pointerId: 1, pointerType: "touch", clientX: 505, clientY: 130, target: stageEl });
   assert.equal(appMod.appState.memGame.status, "round_clear", "Tap near Fugu upper side must snap to top-right orb (9) and clear round");
+  appMod.cancelMemoryPlayback();
+
+  // Verify end-of-run Reef Memory score sync on navigating away and restart, and post-swipe round_clear timer >= 1100ms.
+  const origTx = appMod.appState.transport;
+  const memScoreRpcs = [];
+  appMod.appState.transport = {
+    isConnected: () => true,
+    isTransferBusy: () => false,
+    getMode: () => "ble",
+    async sendLedFx() {},
+    async rpc(op, params, _timeout, opts) {
+      memScoreRpcs.push({ op, params: { ...params }, opts: { ...opts } });
+      return { ok: true, state: { bestMemory: params.score || 0, bestMemoryHolder: params.name || "Guest", bestPearls: 0, bestHolder: "Maya" } };
+    },
+  };
+  appMod.appState.route = "memory";
+  appMod.appState.memScoreSynced = false;
+  appMod.appState.memGame.reset();
+  appMod.appState.memGame.sequence = [{ type: "swipe", from: 0, to: 3 }];
+  appMod.appState.memGame.round = 1;
+  appMod.appState.memGame.status = "awaiting_input";
+  const origSetTimeout = globalThis.setTimeout;
+  const scheduledRoundDelays = [];
+  globalThis.setTimeout = (fn, ms, ...args) => {
+    if (ms >= 800 && ms <= 1500) scheduledRoundDelays.push(ms);
+    return origSetTimeout(fn, ms, ...args);
+  };
+  try {
+    appMod.handleMemoryInput({ type: "swipe", from: 0, to: 3 });
+  } finally {
+    globalThis.setTimeout = origSetTimeout;
+  }
+  assert.ok(
+    scheduledRoundDelays.some((ms) => ms >= MEMORY_SWIPE_STEP_MS),
+    `Swipe round_clear must delay next round by >= ${MEMORY_SWIPE_STEP_MS}ms (got ${JSON.stringify(scheduledRoundDelays)})`
+  );
+  assert.equal(memScoreRpcs.length, 0, "round_clear must not emit record_score during active play");
+  // Navigating away from #memory flushes score once cleanly.
+  appMod.applyRoute("hub");
+  await appMod.appState.scoreSyncChain;
+  assert.equal(memScoreRpcs.filter((r) => r.op === "record_score").length, 1, "Leaving #memory with score > 0 must flush record_score once");
+  assert.equal(memScoreRpcs[0].params.game, "memory");
+  assert.equal(memScoreRpcs[0].params.score, 1);
+  // Repeating flush for the same run must not duplicate RPC.
+  appMod.flushMemoryScoreToBadge();
+  await appMod.appState.scoreSyncChain;
+  assert.equal(memScoreRpcs.filter((r) => r.op === "record_score").length, 1, "Score must never flush twice for the same run");
+  appMod.appState.transport = origTx;
   appMod.cancelMemoryPlayback();
 
   // Verify connectPhysical triggers brief 0.2s white connect flash on established USB-C/BLE connections.
